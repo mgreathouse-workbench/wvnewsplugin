@@ -77,6 +77,7 @@ const api = require('./api.js');
 const id = require('./indesign.js');
 const colorPlacement = require('./color-placement.js');
 const adPiece = require('./ad-piece.js');
+const spreadPairs = require('./spread-pairs.js');
 
 const h = require('./ui/html.js');
 const fmt = require('./ui/format.js');
@@ -137,6 +138,7 @@ const store = createStore({
   pageFilesLoading: false,
   pageFilesLoaded: false,
   checkouts: persist.checkouts || {},
+  spreads: persist.spreads || {},
   autoCheckin: persist.autoCheckin !== false,
   confirmBuild: false,
   openDocs: [],
@@ -168,7 +170,7 @@ const host = {
     try { return require('os').hostname() || ''; } catch { return ''; }
   },
 };
-const ctx = { store, run, fail, api, auth, id, fmt, persist, host, colorPlacement, adPiece };
+const ctx = { store, run, fail, api, auth, id, fmt, persist, host, colorPlacement, adPiece, spreadPairs };
 ctx.session = createSession(ctx);
 ctx.editions = createEditions(ctx);
 ctx.pages = createPages(ctx);

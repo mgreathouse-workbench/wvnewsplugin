@@ -69,7 +69,7 @@ afterwards see an ordinary single page.
      `insertLabel('wvnews.spread', {editionId, folios, versions, assembledAt})`, so the
      panel recognises the spread after a reload and nothing reads it as A2.
 5. **Record it.** Two page checkouts as today, each with `spread: 'A2-A3'`, plus a spreads
-   map keyed `<editionId>::A2-A3` → `{ folios, tempPath, fileName, openedBytes }`,
+   map keyed `<editionId>::A2-A3` → `{ left, right, tempPath, fileName, files, versions, landed }`,
    persisted like `persist.checkouts`. The heartbeat is unchanged: it already renews every
    held page.
 
@@ -94,7 +94,10 @@ name. §6 lists every place that has to change.
    - duplicate in the facing page's gutter items at the same position relative to this
      page, and clear the pasteboard tags;
    - save over the page's temp file and read the bytes.
-4. **Heartbeat both.** If either lock is gone, stop before uploading anything.
+4. **Heartbeat both.** If either lock is gone, stop before uploading anything. The spread
+   is given up: the page whose lock is still good becomes an ordinary check-out holding
+   its split half, so Check In on it sends the changes made in the spread. The close sweep
+   leaves it alone; sending it is the operator's call.
 5. **Upload** A2, then A3, each with the note "Checked in from spread A2–A3". Report
    "A2 → v7, A3 → v5".
 6. **Close** the spread window, forget the records, delete the spread temp file.
@@ -352,11 +355,14 @@ different.
 
 1. **Spike:** done 2026-12-17, **go** (§5). It settled the assembly method, the split
    method, gutter and pasteboard handling, and the ruler origin (§6.4).
-2. **Pairing module** and its tests.
-3. **Open and check in** (`indesign.js`: `assembleSpread`, `splitSpread` with the gutter
-   copy and pasteboard tags of §5.2, `docForFolio`;
-   `features/pages.js`: `openSpread`, `checkinSpread`). Includes **all of §6.2 and the
-   guards in §3.4**. They ship together, because §6.2 is where work gets lost.
+2. **Pairing module** and its tests: done (`spread-pairs.js`).
+3. **Open and check in.** Ships as one, because §6.2 is where work gets lost.
+   - **3a, done:** `features/pages.js`: `openSpread`, `checkinSpread`, the spread record,
+     and all of §6.2 and the guards in §3.4 that live in the panel, with
+     `tests/spreads.test.js`. The InDesign calls are fakes there; the interface is in the
+     comment above `openSpread`.
+   - **3b:** `indesign.js`: `assembleSpread` and `splitSpread` to that interface, from the
+     spike, with the gutter copy and pasteboard tags of §5.2.
 4. **`pageContext()`** and the §6.3 call sites, plus the decision-10 refusals for
    Paginate and Place snippet.
 5. **`views/pages.js`** and the Setup switch.
