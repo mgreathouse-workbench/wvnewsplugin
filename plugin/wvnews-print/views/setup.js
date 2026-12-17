@@ -16,7 +16,7 @@ function createSetupView({ html, cx, fmt, ui, foliosOf, previewEditionId }) {
 
     const pub = ui.field('Publication', s.sites.length
       ? ui.picker({ id: 'pub-picker', change: 'setPublication', value: s.siteId,
-        options: s.sites.map((x) => ({ value: x.id, label: x.name })), disabled: busy })
+        options: publicationOptions(s.sites, s.siteId, (x) => x.name), disabled: busy })
       : html`<div class="muted">${s.sitesLoading ? 'Loading publications…' : 'No publications available.'}</div>`);
 
     let body;
@@ -85,7 +85,7 @@ function createSetupView({ html, cx, fmt, ui, foliosOf, previewEditionId }) {
         title: 'Edition',
         body: html`<div class="stack pad-x">
           ${ui.field('Publication', ui.picker({ id: 'form-pub', change: 'setFormPublication', value: f.siteId,
-            options: s.sites.map((x) => ({ value: x.id, label: x.code ? `${x.name} (${x.code})` : x.name })),
+            options: publicationOptions(s.sites, f.siteId, (x) => (x.code ? `${x.name} (${x.code})` : x.name)),
             disabled: isEdit || busy }))}
           ${ui.field('Date',
             html`<div class="${cx('date-field', (isEdit || busy) && 'is-disabled')}" role="button" tabindex="0"
@@ -134,6 +134,25 @@ function createSetupView({ html, cx, fmt, ui, foliosOf, previewEditionId }) {
   return { render };
 }
 
+// The publication picker's options: the papers as the System lists them, then
+// the special publications A–Z under their own heading. A retired special
+// (replaced in Tina's 2026-12-10 list) is left off — 128 specials were one
+// long undivided list with the retired ones in it (Michael 2026-12-17) —
+// unless it is the one already chosen, whose name must still show.
+function publicationOptions(sites, keepId, label) {
+  const live = (sites || []).filter((x) => !x.retired || x.id === keepId);
+  const papers = live.filter((x) => !x.special);
+  const specials = live.filter((x) => x.special)
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const opt = (x) => ({ value: x.id, label: label(x) });
+  return [
+    ...papers.map(opt),
+    ...(specials.length
+      ? [...(papers.length ? [{ divider: true }] : []), { heading: `Special publications (${specials.length})` }, ...specials.map(opt)]
+      : []),
+  ];
+}
+
 function statusLabel(status) {
   return ({ planned: 'Planned', building: 'Building', built: 'Built', published: 'Published' })[status] || 'Planned';
 }
@@ -141,4 +160,4 @@ function statusKind(status) {
   return ({ built: 'positive', published: 'positive', building: 'notice' })[status] || 'neutral';
 }
 
-module.exports = { createSetupView, statusLabel, statusKind };
+module.exports = { createSetupView, statusLabel, statusKind, publicationOptions };

@@ -74,7 +74,10 @@ function createCommon({ html, cx, flag }) {
     return html`<sp-picker id="${id}" class="${cx('picker', wide && 'picker--wide')}" size="s" label="${placeholder}"${flag('disabled', disabled)}
       data-change="${change}" data-arg="${arg}">
       <sp-menu slot="options">
-        ${options.map((o) => html`<sp-menu-item value="${o.value}"${flag('selected', o.value === value)}>${o.label}</sp-menu-item>`)}
+        ${options.map((o) => (o.divider ? html`<sp-menu-divider></sp-menu-divider>`
+          // A heading is a disabled item: it names a group and cannot be chosen.
+          : o.heading ? html`<sp-menu-item class="menu-heading" disabled>${o.heading}</sp-menu-item>`
+          : html`<sp-menu-item value="${o.value}"${flag('selected', o.value === value)}>${o.label}</sp-menu-item>`))}
       </sp-menu>
     </sp-picker>`;
   }

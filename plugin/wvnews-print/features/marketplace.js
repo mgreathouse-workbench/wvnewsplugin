@@ -1,7 +1,7 @@
 // Marketplace: classifieds, legals, obituaries and display ads for the edition.
 
 function createMarketplace(ctx) {
-  const { store, run, api, id, fmt, fail, colorPlacement, adPiece } = ctx;
+  const { store, run, api, id, fmt, fail, adPiece } = ctx;
 
   const edition = () => {
     const ed = store.state.edition;
@@ -49,8 +49,57 @@ function createMarketplace(ctx) {
       // Classifieds get a banner per category; legals one LEGALS banner.
       const headers = (kind === 'classifieds' || kind === 'legals') ? await sectionHeaderUrls() : null;
       const r = await id.placeMarketplaceBlock(kind, items, null, headers);
-      return `Placed ${r.placed} ${LABEL[kind] || kind} into ${r.frame || 'the selected frame'}.`;
+      const text = `Placed ${r.placed} ${LABEL[kind] || kind} into ${r.frame || 'the selected frame'}.`;
+      if (kind !== 'classifieds') return text;
+      const note = await recordPrinted(edition(), items.map((it) => it.id), activeFolio());
+      return note ? { kind: 'warning', text: `${text} ${note}` } : text;
     });
+  }
+
+  // Michael 2026-12-17: tell the System which classified listings went on a
+  // page for this run, so each one is recorded as printed (nothing did, so
+  // none ever was). Build Pages calls this too. A failure is said, never
+  // undone: the page is right either way. → '' or a sentence for the result.
+  const PRINTED_BATCH = 500;
+  async function recordPrinted(ed, ids, folio) {
+    const list = [...new Set((ids || []).filter(Boolean).map(String))];
+    if (!list.length || !ed) return '';
+    let recorded = 0;
+    try {
+      for (let i = 0; i < list.length; i += PRINTED_BATCH) {
+        const r = await api.recordLinersPrinted(ed.siteId, {
+          ids: list.slice(i, i + PRINTED_BATCH), date: ed.editionDate, pageAssignment: folio || '',
+        });
+        recorded += Number(r && r.recorded) || 0;
+      }
+    } catch (err) {
+      return `The listings were not recorded as printed (${err.message}).`;
+    }
+    const missed = list.length - recorded;
+    return missed > 0 ? `${missed} of ${list.length} listings could not be recorded as printed.` : '';
+  }
+
+  // The newspaper folio of the open page ("A6"), not InDesign's page name.
+  function activeFolio() {
+    return safe(() => (id.activeDocFolio ? id.activeDocFolio() : id.activePageLabel()), '') || '';
+  }
+
+  // Whether the page being placed on prints colour, from the System's page
+  // plan: per folio, from the publication's real format and the edition's
+  // sections — the answer the Page Grid shows. This used to assume a
+  // broadsheet and count the open document's pages, so a tab or special
+  // publication's page got the broadsheet pattern (Michael 2026-12-17).
+  // A folio the plan does not have is unknown (null), never a guess.
+  async function pageColor(ed, folio) {
+    let pages;
+    try {
+      const res = await api.getEditionPlan(ed.id);
+      pages = (res && res.plan && res.plan.pages) || [];
+    } catch (err) {
+      return { color: null, reason: `page plan unavailable (${err.message})` };
+    }
+    const page = planPageFor(pages, folio);
+    return (page && page.color) || { color: null, reason: folio ? `${folio} is not in the page plan` : 'no folio' };
   }
 
   function updateHeaders() {
@@ -72,12 +121,8 @@ function createMarketplace(ctx) {
       const ads = (store.state.market && store.state.market.ads && store.state.market.ads.items) || [];
       const ad = ads.find((a) => adPiece.adKey(a) === String(adKey));
       if (!ad) throw fail('That ad is no longer in the feed. Reload the marketplace.');
-      const folio = safe(() => id.activePageLabel(), '');
-      const verdict = colorPlacement.isColorPage({
-        format: ed.pageFormat || 'broadsheet',
-        totalPages: safe(() => id.activeDocPageCount(), 0),
-        folio,
-      });
+      const folio = activeFolio();
+      const verdict = ad.colorRequired ? await pageColor(ed, folio) : null;
       if (ad.colorRequired && verdict && verdict.color === false) {
         throw fail(`${ad.advertiser || 'This ad'} needs colour, but ${folio || 'this page'} prints black and white.`);
       }
@@ -102,7 +147,7 @@ function createMarketplace(ctx) {
       return {
         kind: unsure ? 'warning' : 'success',
         text: `Placed ${ad.advertiser || 'the ad'}${piece ? ` (${piece})` : ''} on ${r.page || folio || 'the page'}.`
-          + (unsure ? ' Could not confirm this is a colour page.' : ''),
+          + (unsure ? ` Could not confirm this is a colour page${verdict.reason ? ` (${verdict.reason})` : ''}.` : ''),
       };
     });
   }
@@ -130,11 +175,29 @@ function createMarketplace(ctx) {
     });
   }
 
-  return { load, placeLiners, updateHeaders, placeAd, publishPage };
+  return { load, placeLiners, updateHeaders, placeAd, publishPage, recordPrinted };
 }
 
 function safe(fn, fallback) {
   try { return fn(); } catch { return fallback; }
 }
 
-module.exports = { createMarketplace };
+// "A6", "a-06", "A 6" are one folio. A bare "6" (a page not built by the
+// plugin carries only InDesign's page name) matches only when exactly one
+// page of the plan has that number.
+function folioKey(f) {
+  const m = String(f || '').trim().toUpperCase().replace(/[-\s]/g, '').match(/^([A-Z]*)0*(\d+)$/);
+  return m ? { section: m[1], num: Number(m[2]) } : null;
+}
+function planPageFor(pages, folio) {
+  const want = folioKey(folio);
+  if (!want) return null;
+  const keyed = (pages || []).map((p) => ({ p, k: folioKey(p && p.folio) })).filter((x) => x.k);
+  const exact = keyed.find((x) => x.k.section === want.section && x.k.num === want.num);
+  if (exact) return exact.p;
+  if (want.section) return null;
+  const byNum = keyed.filter((x) => x.k.num === want.num);
+  return byNum.length === 1 ? byNum[0].p : null;
+}
+
+module.exports = { createMarketplace, planPageFor };

@@ -28,6 +28,8 @@ const { adKey, splitAdKey, adFrameLabel, parseAdFrameLabel } = require('./ad-pie
 // Michael 2026-11-18: the classified section prints in category-list order,
 // each category under its own banner or a text header. See the module.
 const { headerSlugFor, orderCategories } = require('./classified-categories.js');
+// Michael 2026-12-17: the master a page gets, by the most specific match.
+const { OPENER_MASTER_NAME, INSIDE_MASTER_NAME, chooseMaster } = require('./master-pick.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
 // to the Exponent Telegram broadsheet; this names that assumption so it can
@@ -117,6 +119,17 @@ function activePageLabel() {
     if (win) return win.activePage.name;
   } catch { /* fall through */ }
   return null;
+}
+
+// The newspaper folio of the open page ("A6"). Build Pages writes it on the
+// document (stampFolio); InDesign's page name ("6") is not one, and a colour
+// check or a placement record keyed by it names the wrong page.
+function activeDocFolio() {
+  try {
+    const v = activeDocument().extractLabel('wvnews-folio');
+    if (v) return String(v);
+  } catch { /* not a built page */ }
+  try { return activePageLabel(); } catch { return null; }
 }
 
 function frameOnSpread(spread, name) {
@@ -2879,9 +2892,6 @@ async function resolveTemplateEntry(edition) {
 // every other page gets B-Inside Pages (which has the folio baked in).
 // Best-effort: if the template doesn't carry these masters we leave
 // the default and warn.
-const OPENER_MASTER_NAME = 'A-Front Page';
-const INSIDE_MASTER_NAME = 'B-Inside Pages';
-
 function masterNameForFolio(folio, snippet) {
   // Snippet-level override wins when set: editors can declare a snippet's
   // page wants opener/inside regardless of its position. Useful for
@@ -2898,16 +2908,13 @@ function masterNameForFolio(folio, snippet) {
 
 function applyMasterByFolio(doc, folio, snippet, diag) {
   const wanted = masterNameForFolio(folio, snippet);
-  // Strip the leading "<prefix>-" from the target so we can match by
-  // baseName too — InDesign's master spread name is `<prefix>-<baseName>`
-  // (e.g. "A-Front Page"), so the baseName of "A-Front Page" is just
-  // "Front Page".
-  const wantedBase = wanted.replace(/^[A-Za-z]-/, '');
   let chosen = null;
   try {
     const ms = doc.masterSpreads;
     const count = (ms.length !== undefined) ? ms.length : (ms.count ? ms.count() : 0);
     const names = [];
+    const spreads = [];
+    const found = [];
     for (let i = 0; i < count; i++) {
       const m = ms.item ? ms.item(i) : ms[i];
       let name = '', baseName = '', prefix = '';
@@ -2915,17 +2922,18 @@ function applyMasterByFolio(doc, folio, snippet, diag) {
       try { baseName = m.baseName || ''; } catch {}
       try { prefix = m.namePrefix || ''; } catch {}
       names.push(`${name} (prefix=${prefix}, base=${baseName})`);
-      // Match in order of specificity: exact full name, then baseName
-      // ("Front Page"), then prefix ("A" → A-master, "B" → B-master).
-      if (
-        name === wanted ||
-        baseName === wanted ||
-        baseName === wantedBase ||
-        (wanted === OPENER_MASTER_NAME && prefix === 'A') ||
-        (wanted === INSIDE_MASTER_NAME && prefix === 'B')
-      ) {
-        chosen = m;
-        break;
+      spreads.push(m);
+      found.push({ name, baseName, prefix });
+    }
+    // Every master weighed, the most specific match wins (master-pick.js).
+    // The old loop took the first master that passed ANY test, so an
+    // "A-…" master listed ahead of the real front page won by its letter.
+    const pick = chooseMaster(found, wanted);
+    if (pick) {
+      chosen = spreads[pick.index];
+      if (pick.guess && diag) {
+        diag.push(`MASTER GUESSED — ${folio} got "${found[pick.index].name}" by its letter: this template has no `
+          + `"${wanted}". Check the page furniture. Template has: ${names.join(' | ')}`);
       }
     }
     if (!chosen) {
@@ -4085,7 +4093,7 @@ async function placeOrderAsset(page, spread, asset) {
       // Tina 2026-11-09: the payload carries pieceKey when the build fetched
       // one piece; naming the temp file by piece keeps two pieces' artwork
       // from overwriting each other in the temp folder.
-      await placeUrlIntoFrame(f, asset.fileUrl, adFrameLabel(asset));
+      if (await placeUrlIntoFrame(f, asset.fileUrl, adFrameLabel(asset))) stampArtVersion(f, asset.artVersion);
       return;
     }
   }
@@ -4413,6 +4421,7 @@ async function placeAdSlotsForPage(doc, pageObj, planPage, contentByKey, diag) {
             console.warn('[wvnews-print] could not preset fitting for', frameLabel, e?.message || e);
           }
           rect.place(tempPath);
+          stampArtVersion(rect, content.artVersion);
           try {
             rect.fit(id.FitOptions.CONTENT_TO_FRAME);
           } catch (e) {
@@ -4432,6 +4441,24 @@ async function placeAdSlotsForPage(doc, pageObj, planPage, contentByKey, diag) {
     vp.verticalMeasurementUnits = sV;
   }
   return { placed, missed };
+}
+
+// ── Which artwork is in an ad frame ──────────────────────────────────
+//
+// Michael 2026-12-17: artwork can change mid-run (a new proof approved to
+// start on a later date), and Refresh Artwork never swapped it in: a frame
+// that already held a graphic was skipped as done. The System now sends the
+// approved proof's version with the file (artVersion); every frame the plugin
+// fills is stamped with it, so Refresh can tell old art from current art.
+const ART_VERSION_LABEL = 'wvnews-art-version';
+
+function stampArtVersion(frame, version) {
+  if (!frame || version == null || version === '') return;
+  try { frame.insertLabel(ART_VERSION_LABEL, String(version)); } catch (e) { /* the art is placed either way */ }
+}
+
+function artVersionOn(frame) {
+  try { return String(frame.extractLabel(ART_VERSION_LABEL) || ''); } catch (e) { return ''; }
 }
 
 // ── Marketplace display-ad placement ─────────────────────────────────
@@ -4474,6 +4501,7 @@ async function placeAdSized(asset) {
             try { rect.label = frameLabel; } catch (e) {}
             try { rect.strokeWeight = 0; } catch (e) {}
             rect.place(tempPath);
+            stampArtVersion(rect, asset.artVersion);
             try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
           } finally {
             vp.horizontalMeasurementUnits = sH;
@@ -4535,6 +4563,13 @@ function placedAdOrderIdsOnActivePage() {
 // Tina 2026-11-09: a piece's well is `order-<id>#<piece>`. Its artwork is that
 // piece's approved proof, so the refetch asks for the order id WITH ?piece=;
 // the label read whole would ask for an order called "<id>#<piece>" and 404.
+//
+// Michael 2026-12-17: a well that already holds art is swapped too when newer
+// artwork is approved for this run — the version stamped on the frame (or,
+// for a frame placed before stamping, the one the System recorded) differs
+// from the version that prints now. `swapped` lists the order wells that
+// changed, for the caller to record, which clears the System's "On the page
+// with older artwork" flag.
 async function refreshPlacedAdsOnActivePage(editionId) {
   const id = host();
   const doc = activeDocument();
@@ -4562,10 +4597,11 @@ async function refreshPlacedAdsOnActivePage(editionId) {
       } catch (e) { /* skip an item we cannot read */ }
     }
   }
-  if (!wells.length) return { checked: 0, replaced: 0, unchanged: 0, failed: 0, details: [] };
+  if (!wells.length) return { checked: 0, replaced: 0, unchanged: 0, failed: 0, details: [], swapped: [] };
 
   let replaced = 0, unchanged = 0, failed = 0;
   const details = [];
+  const swapped = [];
   for (const w of wells) {
     try {
       const content = await fetchAssetContent(editionId, w.kind, w.assetId, w.pieceKey);
@@ -4574,24 +4610,32 @@ async function refreshPlacedAdsOnActivePage(editionId) {
         details.push(`${w.frameLabel}: still no approved artwork`);
         continue;
       }
-      // Already holding a graphic? Then the build placed it and there is
-      // nothing to do. Re-placing would be harmless but slow, and would
-      // reset any crop the designer applied.
+      // Already holding a graphic? Then it stays, unless newer artwork is
+      // approved for this run. Re-placing current art would be slow and
+      // would reset any crop the designer applied.
       let hasGraphic = false;
       try { hasGraphic = (w.frame.graphics && w.frame.graphics.length > 0); } catch (e) {}
+      const now = content.artVersion != null && content.artVersion !== '' ? String(content.artVersion) : '';
+      let was = '';
       if (hasGraphic) {
-        unchanged++;
-        details.push(`${w.frameLabel}: artwork already placed`);
-        continue;
+        was = artVersionOn(w.frame) || (content.placedVersion != null ? String(content.placedVersion) : '');
+        if (!now || !was || was === now) {
+          unchanged++;
+          details.push(`${w.frameLabel}: artwork already placed${now && was === now ? ` (v${now}, current)` : ''}`);
+          continue;
+        }
       }
 
       const buf = await fetchBinary(content.fileUrl);
       const ext = (String(content.fileUrl).split('?')[0].split('.').pop() || 'pdf').slice(0, 4);
-      const tempPath = await writeTemp(`${w.frameLabel}-refresh.${ext}`, buf);
+      // The version in the name: InDesign links the file at this path, and a
+      // second swap into the same frame must not reuse the first one's file.
+      const tempPath = await writeTemp(`${w.frameLabel}-refresh${now ? `-v${now}` : ''}.${ext}`, buf);
       try {
         w.frame.frameFittingOptions.fittingOnEmptyFrame = id.EmptyFrameFittingOptions.CONTENT_TO_FRAME;
       } catch (e) {}
       w.frame.place(tempPath);
+      stampArtVersion(w.frame, now);
       try { w.frame.fit(id.FitOptions.CONTENT_TO_FRAME); } catch (e) {
         console.warn('[wvnews-print] refresh: fit failed for', w.frameLabel, e?.message || e);
       }
@@ -4601,14 +4645,16 @@ async function refreshPlacedAdsOnActivePage(editionId) {
       const cap = captions[w.frameLabel];
       if (cap) { try { cap.remove(); } catch (e) {} }
       replaced++;
-      details.push(`${w.frameLabel}: artwork placed${content.advertiser ? ` — ${content.advertiser}` : ''}`);
+      if (w.kind === 'order') swapped.push({ assetId: w.assetId, pieceKey: w.pieceKey || null, frameLabel: w.frameLabel });
+      details.push(`${w.frameLabel}: ${was ? `newer artwork placed (v${was} → v${now})` : 'artwork placed'}`
+        + `${content.advertiser ? ` — ${content.advertiser}` : ''}`);
     } catch (e) {
       failed++;
       details.push(`${w.frameLabel}: FAILED — ${e?.message || e}`);
       console.warn('[wvnews-print] refresh failed for', w.frameLabel, e?.message || e);
     }
   }
-  return { checked: wells.length, replaced, unchanged, failed, details };
+  return { checked: wells.length, replaced, unchanged, failed, details, swapped };
 }
 
 // Page count of the active document (for Full-Color page gating).
@@ -4635,10 +4681,13 @@ async function placeClassifiedAsset(page, spread, asset) {
 // paragraphs get a paragraph style if the template defines one
 // (styleMap.paragraph.classifiedHeader, else "Classified Category");
 // otherwise they render as plain header lines.
+// Returns the ids of the listings it put on the page ([] when there is no
+// `classified-body` frame), so the build can record them as printed.
 async function placeClassifiedSection(page, spread, items, styleMap, doc) {
   let frame = null;
   for (const c of [page, spread]) frame = frame || frameByLabelOrName(c, 'classified-body');
-  if (!frame) { console.warn('[wvnews-print] no frame labeled "classified-body" for classifieds'); return; }
+  if (!frame) { console.warn('[wvnews-print] no frame labeled "classified-body" for classifieds'); return []; }
+  const placedIds = [];
 
   // Group by category, in the category list's order (see classified-categories.js).
   const byCat = new Map();
@@ -4665,9 +4714,10 @@ async function placeClassifiedSection(page, spread, items, styleMap, doc) {
         adPara.push({ idx: lines.length, headline: String(it.headline || '').trim(), look });
       }
       lines.push(t);
+      if (it.id) placedIds.push(String(it.id));
     }
   }
-  if (!lines.length) return;
+  if (!lines.length) return [];
   setFrameText(frame, lines.join('\n'));
 
   // Best-effort header styling (no-op if the style isn't in the template).
@@ -4772,6 +4822,7 @@ async function placeClassifiedSection(page, spread, items, styleMap, doc) {
       console.warn('[wvnews-print] classified add-on styling skipped:', e?.message || e);
     }
   }
+  return placedIds;
 }
 
 // Obituary: text-only into 'obituary-body' (falls back to 'classified-body').
@@ -5012,11 +5063,14 @@ async function placeAssetsForPage(edition, page, doc, styleMap, jumpCtx = {}, pl
   }
   // Classifieds: grouped into the `classified-body` frame with one text
   // header per category (graphics come later — text headers for now).
+  // classifiedIds — the listings that went on the page — let the caller
+  // record them as printed for this run (Michael 2026-12-17).
+  let classifiedIds = [];
   if (classifiedItems.length) {
-    try { await placeClassifiedSection(pageObj, spread, classifiedItems, styleMap, doc); }
+    try { classifiedIds = (await placeClassifiedSection(pageObj, spread, classifiedItems, styleMap, doc)) || []; }
     catch (e) { console.warn('[wvnews-print] classified section failed:', e?.message || e); }
   }
-  return { placed, missed };
+  return { placed, missed, classifiedIds };
 }
 
 // Build every page in an edition and check each one in to the website
@@ -5552,7 +5606,7 @@ module.exports = {
   STORY_BLOCK_IDS,
   verifyPlacedAssets,
   buildEditionPages,
-  activeDocument, activePageLabel,
+  activeDocument, activePageLabel, activeDocFolio,
   placeAdSized, placedAdOrderIdsOnActivePage, activeDocPageCount,
   refreshPlacedAdsOnActivePage, slotIdentity,
   openDownloadedPage, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
