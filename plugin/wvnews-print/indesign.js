@@ -4189,6 +4189,21 @@ function liveAreaOrigin(pageObj, format) {
         + ` — live starts ${folioIn}in below its top edge`;
       break;
     }
+    // A tab has no folio bar, and its template's margins can hold a little
+    // more than the grid's live area: YBB2026 is a 10.438 x 11in page with a
+    // 10.25in margin box, for a 10in grid. Ads are laid out from the bottom
+    // up, so the live area sits on the BOTTOM margin and the spare depth stays
+    // at the top, with the folio line and the editorial. Pinning the grid to
+    // the top margin instead left that spare quarter inch as a white strip
+    // under every ad (Michael 2026-12-17: YBB's ads sat too high). Only the
+    // margin box: a template's page box takes in the trim outside its
+    // margins, so it says nothing about where the live area ends.
+    if (folioIn === 0 && box.name === 'margin box' && extraIn > 0) {
+      top = box.top + extraIn * 72;
+      howTop = `margin box is ${hIn.toFixed(3)}in, ${extraIn.toFixed(3)}in over the live area`
+        + ' — live area sits on the bottom margin';
+      break;
+    }
   }
   if (top == null) {
     top = pageTop + mTop;
@@ -4389,7 +4404,10 @@ async function placeAdSlotsForPage(doc, pageObj, planPage, contentByKey, diag) {
           say(`first ad: top ${((bounds[0] - pb[0]) / 72).toFixed(4)}in, `
             + `bottom ${((bounds[2] - pb[0]) / 72).toFixed(4)}in from page top`
             + ` (grid asked for topOffsetIn=${slot.topOffsetIn}, depthIn=${slot.depthIn});`
-            + ` ${(((pb[2] - pb[0]) - bounds[2]) / 72).toFixed(4)}in left below it`);
+            // Page bottom minus ad bottom, both on the same ruler. The page
+            // height minus the ad's raw bottom read 1in on YBB, where the
+            // gap was 0.625in, whenever the ruler's zero wasn't the page top.
+            + ` ${((pb[2] - bounds[2]) / 72).toFixed(4)}in to the page's bottom edge`);
         }
         const rect = pageObj.rectangles.add({ geometricBounds: bounds });
         try { rect.label = frameLabel; } catch (e) {}
@@ -5612,4 +5630,5 @@ module.exports = {
   openDownloadedPage, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
   uiBrightness, groupStoryBlock, frameToJumpFrom,
+  liveAreaOrigin, adSlotBounds,
 };
