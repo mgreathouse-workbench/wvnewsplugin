@@ -60,6 +60,18 @@ async function deletePlacement(id) {
   return await call(`/api/print/placements?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
+// The classified listings this plugin put on a page for one run (queue row
+// ids, as the Marketplace feed and the page assets name them). The System
+// records the run on each, so a listing is no longer "never printed"
+// (Michael 2026-12-17). An older System answers 405; callers treat a failure
+// as a warning, never as a failed placement.
+async function recordLinersPrinted(siteId, { ids, date, pageAssignment = '' } = {}) {
+  return await call(`/api/print/marketplace/${encodeURIComponent(siteId)}/classifieds`, {
+    method: 'POST',
+    body: JSON.stringify({ ids, date, pageAssignment }),
+  });
+}
+
 // Flip the given display-ad orders to Published for an edition (Publish Page).
 async function publishAds({ editionId, orderIds }) {
   return await call(`/api/print/ads/publish`, {
@@ -383,6 +395,7 @@ async function fetchPageBinary(downloadUrl) {
 
 module.exports = {
   fetchSites, fetchBudget, listTemplates, getTemplate, recordPlacement, deletePlacement, publishAds, fetchBinary,
+  recordLinersPrinted,
   listSnippets, getSnippet, downloadSnippetBinary,
   getPublicationTemplate, downloadPublicationTemplateBinary, fetchStyleMap,
   listEditions, getEdition, getEditionPlan, updateEditionStatus, fetchAssetContent,

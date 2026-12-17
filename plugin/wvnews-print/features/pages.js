@@ -308,9 +308,10 @@ function createPages(ctx) {
       const r = (result.results || [])[0];
       if (!r) throw fail('The build reported nothing for this page.');
       const note = r.saved ? retireSuperseded(ed.id, folio) : null;
+      const liners = r.saved ? await recordBuiltLiners(ed, r) : '';
       setPageFile(folio, r.page || null);
       await refreshFiles();
-      const details = [resultLine(r), ...(r.diag || []).map((d) => `   ${d}`), ...(note ? [note] : [])];
+      const details = [resultLine(r), ...(r.diag || []).map((d) => `   ${d}`), ...(note ? [note] : []), ...(liners ? [`   ! ${liners}`] : [])];
       if (!r.saved) throw fail(`${folio} did not build: ${r.error || 'unknown error'}`, details);
       return { text: `Rebuilt ${folio}${r.version ? ` as v${r.version}` : ''}.`, details: details.join('\n') };
     });
@@ -347,6 +348,8 @@ function createPages(ctx) {
         if (r.saved) {
           const note = retireSuperseded(ed.id, r.folio);
           if (note) lines.push(`   ! ${note}`);
+          const liners = await recordBuiltLiners(ed, r);
+          if (liners) lines.push(`   ! ${liners}`);
         }
       }
       if (!result.failed) {
@@ -367,18 +370,55 @@ function createPages(ctx) {
   }
 
   // Swap real artwork into ad wells on the active page, for proofs approved
-  // after it was built. Changes the open window only — check in to publish.
+  // after it was built, and newer artwork approved mid-run (Michael
+  // 2026-12-17). Changes the open window only — check in to publish.
+  //
+  // Each ORDER whose art changed is placed again on the System, which records
+  // the version now on the page and clears its "On the page with older
+  // artwork" flag. A failure there is said; the page is right either way.
   function refreshPlacedAds() {
     return run('Refreshing ad artwork', async () => {
       const ed = currentEdition();
       const r = await id.refreshPlacedAdsOnActivePage(ed.id);
       if (!r.checked) return { kind: 'info', text: 'The active page has no labelled ad wells.' };
+      const details = [...(r.details || [])];
+      const folio = safeRead(() => (id.activeDocFolio ? id.activeDocFolio() : id.activePageLabel()));
+      const docName = safeRead(() => id.activeDocument().name);
+      const seen = new Set();
+      let unrecorded = 0;
+      for (const s of r.swapped || []) {
+        if (seen.has(s.assetId)) continue; // the insertion is the order's, not the piece's
+        seen.add(s.assetId);
+        try {
+          await api.recordPlacement({
+            assetId: s.assetId, siteId: ed.siteId, editionDate: ed.editionDate,
+            pageAssignment: folio || 'A1', documentName: docName, frameLabel: s.frameLabel, status: 'placed',
+            ...(s.pieceKey ? { pieceKey: s.pieceKey } : {}),
+          });
+        } catch (err) {
+          unrecorded++;
+          details.push(`${s.frameLabel}: placed, but the System was not told (${err.message})`);
+        }
+      }
       return {
+        kind: (r.failed || unrecorded) ? 'warning' : 'success',
         text: `${r.replaced} of ${fmt.plural(r.checked, 'ad well')} updated${r.failed ? `, ${r.failed} failed` : ''}.`
           + (r.replaced ? ' Check the page in to publish the change.' : ''),
-        details: (r.details || []).join('\n'),
+        details: details.join('\n'),
       };
     });
+  }
+
+  // The classified listings a build put on a page, recorded as printed for
+  // this run (Michael 2026-12-17). → '' or a sentence for the build report.
+  async function recordBuiltLiners(ed, r) {
+    const ids = (r && r.assets && r.assets.classifiedIds) || [];
+    if (!ids.length || !ctx.marketplace) return '';
+    return await ctx.marketplace.recordPrinted(ed, ids, r.folio);
+  }
+
+  function safeRead(fn) {
+    try { return fn() || ''; } catch { return ''; }
   }
 
   function setAutoCheckin(on) {
