@@ -1,6 +1,6 @@
 {
   "name": "wvnews-print-plugin",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "WVNews Print \u2014 Adobe InDesign UXP panel. The plugin source needs no build step; this manifest exists for the lint gate and the packaging scripts.",
   "scripts": {
