@@ -1,8 +1,7 @@
 // The Pages tab and Setup for spreads (DESIGN-spread-documents.md §4, §10.4,
-// decisions 9, 13 and 17): the Setup switch, Open Spread on a newspaper's centre
-// pair and on any YBB pair, Open
-// All Pages for a paper made as one document, and a spread you hold as one
-// row under Checked out. The views are pure functions of state, rendered to
+// decisions 9, 13, 17 and 18): the Setup switch, Open Spread on a newspaper's
+// centre pair, Open All Pages (and every page's Open) for a paper made as one
+// document, and a spread you hold as one row under Checked out. The views are pure functions of state, rendered to
 // text here.
 //
 //   npm test
@@ -66,13 +65,23 @@ function held(ed, key, folios, kind, extra = {}) {
 
 // ── The switch ─────────────────────────────────────────────────────
 
-test('with the switch off, the Pages tab is as it was: no Open Spread, no Open All Pages, no pairing', () => {
-  for (const ed of [EXT, YBB]) {
-    const out = pagesOf(ed);
-    assert.equal(count(out, 'openSpread'), 0, ed.id);
-    assert.equal(count(out, 'openEdition'), 0, ed.id);
-    assert.equal(count(out, 'row--pair-left'), 0, ed.id);
-    assert.equal(count(out, 'data-action="openPage"'), ed.folios.length, ed.id);
+test("with the switch off, a newspaper's Pages tab is as it was: no Open Spread, no Open All Pages, no pairing", () => {
+  const out = pagesOf(EXT);
+  assert.equal(count(out, 'openSpread'), 0);
+  assert.equal(count(out, 'openEdition'), 0);
+  assert.equal(count(out, 'row--pair-left'), 0);
+  assert.equal(count(out, 'data-action="openPage"'), EXT.folios.length);
+  assert.match(rowOf(out, 'A2'), /title="Check out and open in InDesign"/);
+});
+
+test('YBB opens whole with the switch off or on: Open All Pages, and every Open says so (decision 18)', () => {
+  for (const beta of [false, true]) {
+    const out = pagesOf(YBB, { beta });
+    assert.equal(count(out, 'data-action="openEdition"'), 1, `beta ${beta}`);
+    assert.equal(count(out, 'openSpread'), 0, `beta ${beta}`);
+    assert.equal(count(out, 'row--pair-left'), 0, `beta ${beta}`);
+    assert.equal(count(out, 'data-action="openPage"'), YBB.folios.length, `beta ${beta}`);
+    for (const f of YBB.folios) assert.match(rowOf(out, f), /title="Check out every page and open them in InDesign as one document">Open</, f);
   }
 });
 
@@ -110,7 +119,7 @@ test('with the switch on, the left page of the centre spread offers Open Spread,
   assert.equal(count(out, 'data-action="openPage"'), 4);
 });
 
-test("a newspaper offers only each section's centre spread; YBB every facing pair", () => {
+test("a newspaper offers only each section's centre spread; YBB none, since it opens whole", () => {
   const ext = { ...EXT, folios: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'A11', 'A12', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6'] };
   const out = pagesOf(ext, { beta: true });
   // A6|A7 is the centre of 12 pages; a 6-page B section has none.
@@ -118,9 +127,7 @@ test("a newspaper offers only each section's centre spread; YBB every facing pai
   assert.match(rowOf(out, 'A6'), /data-action="openSpread" data-arg="A6"/);
   assert.equal(count(out, 'row--pair-left'), 1);
 
-  const ybb = pagesOf(YBB, { beta: true });
-  for (const f of ['A2', 'A4', 'A6', 'A8', 'A10']) assert.match(rowOf(ybb, f), new RegExp(`data-action="openSpread" data-arg="${f}"`), f);
-  assert.equal(count(ybb, 'data-action="openSpread"'), 5);
+  assert.equal(count(pagesOf(YBB, { beta: true }), 'data-action="openSpread"'), 0);
 });
 
 test('no Open Spread while either page has no file yet, or while you hold either page', () => {
@@ -200,4 +207,28 @@ test('a spread whose record was lost is still one row, named by its pages', () =
   assert.match(out, /A1–A12<\/span>/);
   assert.match(out, /One document · Window closed/);
   assert.equal(count(out, 'data-action="checkinSpread" data-arg="A1-A12"'), 1);
+});
+
+// ── Check-outs that outlive InDesign ─────────────────────────
+
+test('a page held with its window closed offers Reopen; one kept from before InDesign closed says so', () => {
+  const rec = (extra) => ({ [`${EXT.id}::A3`]: { editionId: EXT.id, folio: 'A3', fileName: `wv_${EXT.id}_A3.indd`, lock: mine(), ...extra } });
+  const kept = pagesOf(EXT, { checkouts: rec({ restored: true }) });
+  assert.match(kept, /Kept from before InDesign closed/);
+  assert.match(kept, /data-action="reopenPage" data-arg="A3"/);
+  const closed = pagesOf(EXT, { checkouts: rec({}) });
+  assert.match(closed, /Window closed/);
+  assert.match(closed, /data-action="reopenPage" data-arg="A3"/);
+  const open = pagesOf(EXT, { checkouts: rec({}), openDocs: [`wv_${EXT.id}_A3.indd`] });
+  assert.doesNotMatch(open, /reopenPage/);
+  assert.match(open, /data-action="showPage" data-arg="A3"/);
+});
+
+test("a held document whose window is closed offers Reopen on its row and on its pages' rows", () => {
+  const both = held(YBB, 'A1-A12', YBB.folios, 'edition');
+  const closed = pagesOf(YBB, { ...both, openDocs: [] });
+  assert.equal(count(closed, 'data-action="reopenPage" data-arg="A1-A12"'), 1 + YBB.folios.length);
+  assert.equal(count(closed, 'showPage'), 0);
+  const open = pagesOf(YBB, { ...both, openDocs: [`wv_${YBB.id}_A1-A12.indd`] });
+  assert.equal(count(open, 'reopenPage'), 0);
 });

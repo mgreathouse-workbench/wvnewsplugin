@@ -125,6 +125,32 @@ if (!persist.checkouts && persist.activeCheckout) {
   const c = persist.activeCheckout;
   persist.checkouts = { [`${c.editionId}::${c.folio}`]: c };
 }
+// ── Check-outs that outlive InDesign ──────────────────────────────────
+// The global survives a panel reload, not InDesign quitting or crashing. The
+// pages and spreads you hold are written to localStorage as well, so after a
+// restart the panel still knows them: Open never downloads over the file you
+// saved, and the row offers Reopen and Check In. They come back marked
+// `restored`, which keeps the close sweep off them until you reopen one, and
+// the panel goes back to the edition of the one you opened last.
+const HELD_KEY = 'wvnews-print.held.v1';
+const heldDisk = {
+  read() {
+    try { return JSON.parse(globalThis.localStorage.getItem(HELD_KEY) || '{}') || {}; } catch { return {}; }
+  },
+  write(value) {
+    try { globalThis.localStorage.setItem(HELD_KEY, JSON.stringify(value)); } catch { /* see prefs */ }
+  },
+};
+if (!persist.checkouts && !persist.spreads) {
+  const saved = heldDisk.read();
+  const restored = (records) => Object.fromEntries(Object.entries(records || {}).map(([k, v]) => [k, { ...v, restored: true }]));
+  persist.checkouts = restored(saved.checkouts);
+  persist.spreads = restored(saved.spreads);
+  const back = Object.values(persist.checkouts).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0));
+  persist.restoredFolios = back.map((c) => `${c.editionId}::${c.folio}`);
+  if (back.length && !persist.lastEditionId) persist.lastEditionId = back[0].editionId;
+}
+
 // Timers from a previous instance of this file, if the context survived.
 for (const k of ['heartbeatTimer', 'sweepTimer', 'verifyTimer', 'clockTimer', 'themeTimer']) {
   if (persist[k]) { clearInterval(persist[k]); persist[k] = null; }
@@ -186,7 +212,7 @@ const host = {
     try { return require('os').hostname() || ''; } catch { return ''; }
   },
 };
-const ctx = { store, run, fail, api, auth, id, fmt, persist, prefs, host, colorPlacement, adPiece, spreadPairs };
+const ctx = { store, run, fail, api, auth, id, fmt, persist, prefs, heldDisk, host, colorPlacement, adPiece, spreadPairs };
 ctx.session = createSession(ctx);
 ctx.editions = createEditions(ctx);
 ctx.pages = createPages(ctx);
@@ -281,6 +307,7 @@ createEvents({
       refreshPages: () => P.refreshFiles(),
       openPage: (folio) => P.open(folio),
       showPage: (folio) => P.show(folio),
+      reopenPage: (ref) => P.reopen(ref),
       checkin: (folio) => P.checkin(folio),
       checkinAll: () => P.checkinAll(),
       openSpread: (folio) => P.openSpread(folio),

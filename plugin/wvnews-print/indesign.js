@@ -1475,7 +1475,9 @@ function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null, p
     }
     return {
       placed: items.length, frame: frame.name || '', folio: pc.folio, overset,
-      ...(chain ? { chain: true, folios: chain.folios, leftOver: oversetListings(frame.parentStory) } : {}),
+      ...(chain
+        ? { chain: true, folios: chain.folios, leftOver: oversetListings(frame.parentStory) }
+        : { columns: columnCountOf(frame) }),
     };
   }
   // Obits: styled blocks in one threaded column, each with its
@@ -1489,7 +1491,13 @@ function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null, p
   fitOrThread(id, doc, page, frame, CONTENT_BLOCK.widthIn, null);
   anchorInlines(id, doc, frame, { photos: photoAnchors }, { banners, photos }, 0);
   const { overset } = fitOrThread(id, doc, page, lastFrameOf(frame), CONTENT_BLOCK.widthIn, null);
-  return { placed: items.length, frame: frame.label || frame.name || '', folio: pc.folio, overset };
+  return { placed: items.length, frame: frame.label || frame.name || '', folio: pc.folio, overset, columns: columnCountOf(frame) };
+}
+
+// How many frames a placed block's story runs through: the columns the
+// panel's message names.
+function columnCountOf(frame) {
+  try { return frame.parentStory.textContainers.length || 0; } catch (e) { return 0; }
 }
 
 async function placePhotoInSelection(photo, story) {
@@ -1961,6 +1969,59 @@ async function flowCombinedStoryStream(frame, story, styleMap, opts = {}) {
   }
 }
 
+// ── The jump line has to show ─────────────────────────────────────────
+//
+// A jump cuts its story where the frame stops showing it, then ends the story
+// with "See SLUG, A10". Cut at the last line that shows, the jump line itself
+// lands in overset and does not print: in InDesign (2026-12-18) all 17
+// characters of "See JUMPTEST, 10" were overset. So once the line is on, the
+// cut moves back a sentence at a time, sending that text on to the jump page
+// too, until the line shows. Both jumps use this: Capture/Drop Jump on the
+// Budget tab and Build's automatic jumps (captureOverflow).
+
+const SENTENCE_CLOSERS = '"\'”’)]»';
+
+// Where the body text should end to give up its last sentence: the end of the
+// sentence or paragraph before `end` in `text`, with no space after it. 0 when
+// there is none.
+function previousBreak(text, end) {
+  for (let i = end - 2; i > 0; i--) {
+    const ch = text.charAt(i);
+    let cut = -1;
+    if (ch === '\r') cut = i;
+    else if (ch === '.' || ch === '!' || ch === '?') {
+      let j = i + 1;
+      while (j < end && SENTENCE_CLOSERS.includes(text.charAt(j))) j++;
+      if (j < end && /\s/.test(text.charAt(j))) cut = j;
+    }
+    if (cut > 0) {
+      while (cut > 0 && /\s/.test(text.charAt(cut - 1))) cut--;
+      if (cut > 0 && cut < end) return cut;
+    }
+  }
+  return 0;
+}
+
+function storyOverset(story) {
+  try { story.recompose(); } catch { /* reading overflows composes anyway */ }
+  try { return !!story.overflows; } catch { return false; }
+}
+
+// `story` is `fullText` cut to end at `bodyEnd`, followed by its jump line.
+// Gives up whole sentences before the jump line until the line shows. Returns
+// where the body ends now (an index into fullText; the jump page takes the
+// rest) and whether the line shows.
+function fitJumpLine(story, fullText, bodyEnd, maxSteps = 80) {
+  let end = bodyEnd;
+  for (let step = 0; step < maxSteps && storyOverset(story); step++) {
+    const cut = previousBreak(fullText, end);
+    if (cut <= 0) break;
+    try { story.characters.itemByRange(cut, end - 1).remove(); } catch { break; }
+    end = cut;
+  }
+  return { end, fits: !storyOverset(story) };
+}
+
 // Cross-document Dead Drop — phase 1: capture the source.
 //
 // Production Blox convention: the source page has the body frame AND
@@ -2084,8 +2145,7 @@ async function captureSourceForJump(slug, styleMap) {
             // dumping the whole story to the jump page).
             if (i <= 0) splitAt = visibleLen;
           }
-          const overflowText = fullText.slice(splitAt).replace(/^[\s\r]+/, '');
-          console.log('[wvnews-print] captureSourceForJump: splitAt=', splitAt, 'overflowChars=', overflowText.length);
+          console.log('[wvnews-print] captureSourceForJump: splitAt=', splitAt);
 
           // Surgically truncate the body story at the paragraph boundary
           // (splitAt), NOT at visibleLen. If we cut at visibleLen we'd
@@ -2120,10 +2180,14 @@ async function captureSourceForJump(slug, styleMap) {
           // body story — no separate frame. The line shows as the
           // tail end of the body copy on the source page.
           // [DESTPAGE] is a placeholder phase 2 patches with the real
-          // destination page label.
+          // destination folio. It is longer than any folio, so a line that
+          // shows with it still shows once it is patched.
           const jumpOutLine = `See ${safeSlug}, [DESTPAGE]`;
+          const bodyEnd = story.contents.length;
+          let turnlinePlaced = false;
           try {
             story.insertionPoints.lastItem().contents = '\r\r' + jumpOutLine;
+            turnlinePlaced = true;
             const doc = activeDocument();
             const jumpOutStyleName = styleMap?.paragraph?.jumpOut || 'JTL Jump Turnline';
             const style = doc.paragraphStyles.itemByName(jumpOutStyleName);
@@ -2137,8 +2201,14 @@ async function captureSourceForJump(slug, styleMap) {
             console.warn('[wvnews-print] could not append turnline:', e);
           }
 
-          // The turnline prints InDesign's page name, which a page keeps in a
-          // spread. The record names the folio and the page's own file.
+          // The turnline went on after the last line that shows, so it starts
+          // in overset: move the cut back until it shows.
+          const fit = turnlinePlaced ? fitJumpLine(story, fullText, bodyEnd) : { end: bodyEnd, fits: false };
+          const overflowText = fullText.slice(fit.end).replace(/^\s+/, '');
+          console.log('[wvnews-print] captureSourceForJump: body ends at', fit.end, 'overflowChars=', overflowText.length, 'turnline shows=', fit.fits);
+
+          // Jumps print the folio (A3), as Build's automatic jumps do. In a
+          // page's own file InDesign's page name is only the number ("3").
           const src = (() => { try { return contextFor(activeDocument(), source.parentPage); } catch { return null; } })();
           const payload = {
             sourcePage,
@@ -2148,7 +2218,8 @@ async function captureSourceForJump(slug, styleMap) {
             slug: safeSlug,
             overflowText,
             overflowChars: overflowText.length,
-            turnlinePlaced: true,
+            turnlinePlaced,
+            turnlineFits: fit.fits,
           };
           restoreUnits();
           resolve(payload);
@@ -2219,7 +2290,11 @@ async function completeJumpToFrame(pending, styleMap) {
 
           const destDocName = activeDocument().name;
           const safeSlug = pending.slug;
-          const jumpInLine = `(Continued from Page ${pending.sourcePage})`;
+          // Both lines print folios (A3, A10), as Build's automatic jumps do.
+          // In a page's own file InDesign's page name is only the number.
+          const dst = (() => { try { return contextFor(activeDocument(), dest.parentPage); } catch { return null; } })();
+          const destFolio = (dst && dst.folio) || destPage;
+          const jumpInLine = `(Continued from Page ${pending.sourceFolio || pending.sourcePage})`;
 
           // Find keyword + continued frames by Script Label. Same
           const doc = activeDocument();
@@ -2279,7 +2354,7 @@ async function completeJumpToFrame(pending, styleMap) {
           // replacement preserves the paragraph style on the rest of
           // the body.
           const needle = `See ${safeSlug}, [DESTPAGE]`;
-          const replacement = `See ${safeSlug}, ${destPage}`;
+          const replacement = `See ${safeSlug}, ${destFolio}`;
           let patchedInDoc = '';
           try {
             for (let d = 0; d < id.app.documents.length; d++) {
@@ -2308,14 +2383,13 @@ async function completeJumpToFrame(pending, styleMap) {
             console.warn('[wvnews-print] turnline patch failed:', e);
           }
 
-          const dst = (() => { try { return contextFor(activeDocument(), dest.parentPage); } catch { return null; } })();
           restoreUnits();
           resolve({
             sourceDocName: pending.sourceDocName,
             sourcePage: pending.sourcePage,
             destDocName,
             destPage,
-            destFolio: (dst && dst.folio) || destPage,
+            destFolio,
             destFile: (dst && dst.fileName) || destDocName,
             slug: pending.slug,
             patchedInDoc,
@@ -4187,7 +4261,8 @@ function applyParaStyleByKey(doc, frame, styleKey, styleMap) {
 
 // Auto-jump: if a body frame overflows, split it at a sentence boundary,
 // truncate the source to what fits, append a "See SLUG, DEST" turnline
-// (JTL Jump Turnline), and return the overflow text for the jump page.
+// (JTL Jump Turnline), move the cut back until that line shows
+// (fitJumpLine), and return the overflow text for the jump page.
 // Returns '' when nothing overflows. (Mirrors captureSourceForJump.)
 function captureOverflow(doc, frame, styleMap, slug, destFolio) {
   let overflows = false;
@@ -4215,7 +4290,6 @@ function captureOverflow(doc, frame, styleMap, slug, destFolio) {
     i--;
   }
   if (i <= 0) splitAt = visibleLen;
-  const overflowText = fullText.slice(splitAt).replace(/^[\s\r]+/, '');
   if (splitAt < totalLen) {
     try { story.characters.itemByRange(splitAt, totalLen - 1).remove(); }
     catch { try { story.contents = fullText.slice(0, splitAt); } catch {} }
@@ -4224,14 +4298,21 @@ function captureOverflow(doc, frame, styleMap, slug, destFolio) {
     const tl = story.contents.length, tt = story.contents.replace(/[\s\r]+$/, '').length;
     if (tl > tt) story.characters.itemByRange(tt, tl - 1).remove();
   } catch {}
+  const bodyEnd = story.contents.length;
+  let end = bodyEnd;
   try {
     const safeSlug = String(slug || 'CONTINUED').trim().toUpperCase().replace(/[^A-Z0-9 -]/g, '') || 'CONTINUED';
     story.insertionPoints.lastItem().contents = '\r' + `See ${safeSlug}, ${destFolio}`;
-    const stName = (styleMap && styleMap.paragraph && styleMap.paragraph.jumpOut) || 'JTL Jump Turnline';
-    const st = doc.paragraphStyles.itemByName(stName);
-    if (st && st.isValid) story.paragraphs.item(story.paragraphs.length - 1).applyParagraphStyle(st, true);
+    try {
+      const stName = (styleMap && styleMap.paragraph && styleMap.paragraph.jumpOut) || 'JTL Jump Turnline';
+      const st = doc.paragraphStyles.itemByName(stName);
+      if (st && st.isValid) story.paragraphs.item(story.paragraphs.length - 1).applyParagraphStyle(st, true);
+    } catch { /* the line still goes on unstyled */ }
+    const fit = fitJumpLine(story, fullText, bodyEnd);
+    end = fit.end;
+    if (!fit.fits) console.warn(`[wvnews-print] jump: "See ${safeSlug}, ${destFolio}" is still overset; make room for it by hand.`);
   } catch {}
-  return overflowText;
+  return fullText.slice(end).replace(/^\s+/, '');
 }
 
 // Fill a jumplanding page's `jumpstoryN` / `jumpheadlineN` slots from the
@@ -5838,6 +5919,22 @@ async function openDownloadedPage({ editionId, folio, arrayBuffer }) {
   };
 }
 
+// Open a page or spread file the panel wrote earlier, as it is on disk: what
+// the designer last saved. Throws an Error with code 'gone' when the file is
+// no longer in the plugin's folder.
+async function reopenPageFile(fileName) {
+  const folder = await tempFolder();
+  let entry;
+  try { entry = await folder.getEntry(fileName); }
+  catch (e) { throw Object.assign(new Error(`${fileName} is not in the plugin's folder`), { code: 'gone' }); }
+  const id = host();
+  try { return await id.app.open(entry); }
+  catch (e1) {
+    try { return await id.app.open(entry.nativePath); }
+    catch (e2) { throw new Error(`Could not open ${fileName}: ${e2.message || e1.message}`); }
+  }
+}
+
 // Create a new blank InDesign document and save it to the same temp
 // path scheme `openDownloadedPage` uses. Same return shape, so the
 // caller can treat both paths identically.
@@ -6035,11 +6132,11 @@ module.exports = {
   itemsOnPage, placeMarketplaceBlockAt,
   placeAdSized, placedAdOrderIdsOnActivePage, activeDocPageCount,
   refreshPlacedAdsOnActivePage, slotIdentity,
-  openDownloadedPage, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
+  openDownloadedPage, reopenPageFile, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
   assembleSpread, splitSpread,
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
   uiBrightness, groupStoryBlock, frameToJumpFrom,
   liveAreaOrigin, adSlotBounds,
   placeClassifiedSection, setFeaturedBorder,
-  anchorInlines, // for its tests
+  anchorInlines, captureOverflow, previousBreak, // for their tests
 };

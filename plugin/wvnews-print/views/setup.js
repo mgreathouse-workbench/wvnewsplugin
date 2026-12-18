@@ -43,14 +43,16 @@ function createSetupView({ html, cx, fmt, ui, foliosOf, previewEditionId }) {
       ${options(s)}`;
   }
 
-  // Panel settings. The spreads switch is off by default: with it off the
-  // Pages tab is exactly as before (DESIGN-spread-documents.md, decision 9).
+  // Panel settings. The spreads switch is off by default: with it off a
+  // newspaper's Pages tab is exactly as before (DESIGN-spread-documents.md,
+  // decision 9). A paper made as one document opens whole either way
+  // (decision 18).
   function options(s) {
     return ui.section({
       title: 'Options',
       body: html`<div class="stack pad-x">
         <sp-checkbox size="s" data-change="setSpreadsBeta"${s.spreadsBeta ? html` checked` : ''}>Open facing pages as spreads (beta)</sp-checkbox>
-        ${ui.hint('Adds Open Spread to facing pages on the Pages tab, so A2 and A3 open as one InDesign document, and Open All Pages for papers made as one document. Each page is still checked in as its own file.')}
+        ${ui.hint('Adds Open Spread to the centre pages of each section on the Pages tab (A6 and A7 of a 12-page section), so they open as one InDesign document. Each page is still checked in as its own file. Papers made as one document, such as YBB, always open all their pages together.')}
       </div>`,
     });
   }

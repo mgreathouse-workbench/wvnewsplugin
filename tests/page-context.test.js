@@ -328,7 +328,7 @@ function marketplaceWith(block, folio = 'A6') {
   const store = {
     state: {
       edition: { id: ED, siteId: 'your-bulletin-board', editionDate: '2026-12-17' },
-      market: { classifieds: { items: [{ id: 'a1' }, { id: 'a2' }, { id: 'a3' }] }, legals: { items: [{ id: 'L1' }] } },
+      market: { classifieds: { items: [{ id: 'a1' }, { id: 'a2' }, { id: 'a3' }] }, legals: { items: [{ id: 'L1' }] }, obits: { items: [{ id: 'o1' }] } },
     },
     set(patch) { Object.assign(this.state, patch); },
   };
@@ -366,6 +366,16 @@ test('Liners that run over are a warning, because check-in refuses them', async 
   const r = await m.placeLiners('classifieds');
   assert.equal(r.kind, 'warning');
   assert.match(r.text, /12 listings did not fit\. Add frames to the chain: check-in refuses liners that run over\./);
+});
+
+test('Liners placed on a single page name the page and the new block, not a selected frame', async () => {
+  const two = await marketplaceWith({ placed: 6, frame: '', folio: 'A10', overset: false, columns: 2 }).m.placeLiners('classifieds');
+  assert.equal(two, 'Placed 6 classifieds on A10, in a new block threaded across 2 columns.');
+  const one = await marketplaceWith({ placed: 16, frame: '', folio: 'A10', overset: false, columns: 1 }).m.placeLiners('obits');
+  assert.equal(one, 'Placed 16 obituaries on A10, in a new one-column block.');
+  // No folio from the placement: the front document's.
+  const legals = await marketplaceWith({ placed: 1, frame: '', folio: '', overset: false }, 'B3').m.placeLiners('legals');
+  assert.equal(legals, 'Placed 1 legal notices on B3.');
 });
 
 test('A block stopped at the gutter says so', async () => {

@@ -68,6 +68,8 @@ function createSession(ctx) {
       store.set({ user: { signedIn: true }, signInCode: '', view: 'setup' });
       await loadSites();
       await ctx.editions.load();
+      // Pages held from before: their locks need renewing now.
+      ctx.pages.resume();
       return 'Signed in.';
     });
   }

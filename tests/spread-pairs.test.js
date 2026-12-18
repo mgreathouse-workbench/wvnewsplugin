@@ -177,14 +177,14 @@ test('the order the pages come in does not change the centre', () => {
   assert.deepEqual(centreSpreadFor([...edition].reverse(), 'A7'), { key: 'A6-A7', left: 'A6', right: 'A7' });
 });
 
-test('YBB, made as one document, may open any facing pair; a newspaper only its centre', () => {
+test('a newspaper may open only its centre pair; YBB, made as one document, none (it opens whole)', () => {
   const ybb = { siteId: 'your-bulletin-board', pages: edition };
   const ext = { siteId: 'exponent-telegram', pages: edition };
   assert.equal(madeAsOneDocument(ybb), true);
   assert.equal(madeAsOneDocument(ext), false);
   assert.equal(madeAsOneDocument(null), false);
-  assert.deepEqual(openableSpreadFor(ybb, 'A2'), { key: 'A2-A3', left: 'A2', right: 'A3' });
-  assert.deepEqual(openableSpreadFor(ybb, 'A7'), { key: 'A6-A7', left: 'A6', right: 'A7' });
+  assert.equal(openableSpreadFor(ybb, 'A2'), null);
+  assert.equal(openableSpreadFor(ybb, 'A7'), null);
   assert.equal(openableSpreadFor(ext, 'A2'), null);
   assert.deepEqual(openableSpreadFor(ext, 'A7'), { key: 'A6-A7', left: 'A6', right: 'A7' });
   assert.equal(openableSpreadFor(ext, 'A1'), null);

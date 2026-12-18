@@ -50,12 +50,14 @@ function createMarketplace(ctx) {
       const headers = (kind === 'classifieds' || kind === 'legals') ? await sectionHeaderUrls() : null;
       const r = await id.placeMarketplaceBlock(kind, items, null, headers);
       // In a spread or a whole-edition document, classifieds fill the
-      // selected frame's story, which can run across pages (§10.1).
+      // selected frame's story, which can run across pages (§10.1). On a
+      // single page they go in a new block the plugin draws, so the message
+      // names the page and the block, never a selected frame.
       const folios = r.chain ? (r.folios || []) : null;
-      const into = folios
-        ? `the selected story${folios.length > 1 ? `, ${folios[0]} to ${folios[folios.length - 1]}` : ` on ${folios[0] || 'this page'}`}`
-        : (r.frame || 'the selected frame');
-      const text = `Placed ${r.placed} ${LABEL[kind] || kind} into ${into}.`;
+      const where = folios
+        ? `into the selected story${folios.length > 1 ? `, ${folios[0]} to ${folios[folios.length - 1]}` : ` on ${folios[0] || 'this page'}`}`
+        : `on ${r.folio || activeFolio() || 'this page'}${newBlock(r.columns)}`;
+      const text = `Placed ${r.placed} ${LABEL[kind] || kind} ${where}.`;
       const short = shortfall(r);
       if (kind !== 'classifieds') return short ? { kind: 'warning', text: `${text} ${short}` } : text;
       // A story across pages has no one page until check-in cuts it, so its
@@ -65,6 +67,12 @@ function createMarketplace(ctx) {
       const extra = [short, note].filter(Boolean).join(' ');
       return extra ? { kind: 'warning', text: `${text} ${extra}` } : text;
     });
+  }
+
+  // ", in a new block threaded across 3 columns".
+  function newBlock(columns) {
+    if (!(columns > 0)) return '';
+    return columns === 1 ? ', in a new one-column block' : `, in a new block threaded across ${columns} columns`;
   }
 
   // What did not fit, said so the designer can act before check-in.
