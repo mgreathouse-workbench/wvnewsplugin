@@ -284,7 +284,7 @@ test('A black-and-white ad never waits on the plan', async () => {
 test('Placing classifieds records each listing as printed for the run and the page', async () => {
   const { m, calls } = marketplaceWith({ classifieds: [{ id: 'a1__theet' }, { id: 'a2__theet' }, { id: 'a1__theet' }], folio: 'B4' });
   const r = await m.placeLiners('classifieds');
-  assert.equal(r, 'Placed 3 classifieds into Classifieds.');
+  assert.equal(r, 'Placed 3 classifieds on B4.');
   assert.deepEqual(calls.printed, [{
     siteId: 'exponent-telegram', ids: ['a1__theet', 'a2__theet'], date: '2026-12-18', pageAssignment: 'B4',
   }]);

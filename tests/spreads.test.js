@@ -1,8 +1,9 @@
 // Spreads in the Pages feature: opening a facing pair as one document, checking
 // it back in as two pages, and every single-page path refusing a spread's page
 // (DESIGN-spread-documents.md §3 and §7). Then the same for a whole YBB edition
-// as one document (§10). InDesign is faked: assembleSpread and splitSpread are
-// the interface indesign.js has to provide.
+// as one document (§10), and check-outs that outlive InDesign quitting or
+// crashing. InDesign is faked: assembleSpread and splitSpread are the
+// interface indesign.js has to provide.
 //
 //   npm test
 
@@ -32,6 +33,7 @@ function world(t, opts = {}) {
   const versions = { ...(opts.versions || { A1: 3, A2: 6, A3: 4, A4: 2, A5: 2, A6: 5 }) };
   const open = new Set(opts.openDocs || []);      // file names with a window
   const persist = opts.persist || {};
+  const disk = [];                                // what heldDisk.write was given
   const store = {
     state: {
       edition: { id: ED, siteId: opts.siteId || 'exponent-telegram', pages: FOLIOS.map((folio) => ({ folio })) },
@@ -122,6 +124,12 @@ function world(t, opts = {}) {
     activeDocument: () => ({ name: [...open][0] || '' }),
     activeDocIsPage: () => ({ ok: false }),
     async readPageBytes(fileName) { calls.push(`read ${fileName}`); return bytesOf(7777); },
+    async reopenPageFile(fileName) {
+      calls.push(`reopen ${fileName}`);
+      if (hooks.reopen) hooks.reopen(fileName);
+      open.add(fileName);
+      return { name: fileName };
+    },
     async saveAndReadPageBytes({ fileName }) { calls.push(`save ${fileName}`); return bytesOf(8888); },
     closeOpenPageDoc: () => ({ found: 0, closed: 0 }),
     async buildEditionPages() { calls.push('build'); return { results: [] }; },
@@ -131,12 +139,13 @@ function world(t, opts = {}) {
     store,
     run: (label, fn) => fn({ progress() {} }),
     api, id, fmt, persist, fail, spreadPairs,
+    heldDisk: { write: (v) => disk.push(JSON.parse(JSON.stringify(v))) },
     host: { hostname: () => 'mac' },
     editions: { refreshCurrent: async () => store.state.edition },
   };
   const pages = createPages(ctx);
   t.after(() => pages.stopTimers());
-  return { pages, calls, store, persist, locks, open };
+  return { pages, calls, store, persist, locks, open, versions, disk };
 }
 
 // A2–A3 opened as a spread, with the calls that took cleared.
@@ -189,10 +198,21 @@ test('a newspaper opens only the centre spread: any other pair is refused, touch
   assert.ok(calls.includes('assemble A6-A7'));
 });
 
-test('YBB, made as one document, may still open any facing pair', async (t) => {
+test('YBB, made as one document, opens whole from Open Spread and from any page\'s Open (decision 18)', async (t) => {
+  const a = ybb(t);
+  assert.equal(await a.pages.openSpread('A2'), 'A1–A12 is open in InDesign as one document.');
+  assert.ok(a.calls.includes('assemble A1-A12'));
+  assert.ok(!a.calls.includes('assemble A2-A3'));
+  const b = ybb(t);
+  assert.equal(await b.pages.open('A6'), 'A1–A12 is open in InDesign as one document.');
+  assert.ok(b.calls.includes('assemble A1-A12'));
+  for (const f of IN_ORDER) assert.equal(b.pages.recordFor(YBB, f).spread, 'A1-A12');
+});
+
+test('Paginate will not open a YBB page on its own', async (t) => {
   const { pages, calls } = ybb(t);
-  assert.equal(await pages.openSpread('A2'), 'A2–A3 is open in InDesign as one spread.');
-  assert.ok(calls.includes('assemble A2-A3'));
+  await assert.rejects(pages.ensureFront('A6'), /A6 opens only with the rest of the edition, as one document, and Paginate is not available in one yet\./);
+  assert.deepEqual(calls, []);
 });
 
 test('the partner is locked: the free page opens alone, and the locked one is never asked for', async (t) => {
@@ -426,10 +446,10 @@ test('Check In All sends a spread once, as a spread, alongside single pages', as
 
 test('a lock broken while the spread is open says what to do with the spread', async (t) => {
   const { pages, store } = await withSpread(t, {
-    hooks: { heartbeat: (f) => { if (f === 'A3') throw Object.assign(new Error('gone'), { statusCode: 423 }); } },
+    hooks: { heartbeat: (f) => { if (f === 'A3') throw Object.assign(new Error('gone'), { statusCode: 423, lock: brian() }); } },
   });
   await pages.heartbeat();
-  assert.match(store.state.message.text, /Your lock on A3 was broken by someone else\. Your copy has NOT been uploaded\. Use File → Save As to keep the A2–A3 spread/);
+  assert.match(store.state.message.text, /Your lock on A3 was taken by Brian\. Your copy has NOT been uploaded\. Use File → Save As to keep the A2–A3 spread/);
   assert.equal(pages.recordFor(ED, 'A3'), null);
   assert.equal(pages.recordFor(ED, 'A2').spread, 'A2-A3', 'the spread stays until Check In gives it up');
 });
@@ -514,10 +534,11 @@ test('a page of the document refuses Check In, Rebuild and Build on its own, nam
   assert.deepEqual(calls, ['front A1-A12']);
 });
 
-test('a facing pair already open keeps the whole edition from opening', async (t) => {
-  const { pages, calls } = ybb(t);
-  await pages.openSpread('A2');
-  calls.length = 0;
+test('pages already open on their own keep the whole edition from opening', async (t) => {
+  // Held before YBB opened only whole, or by a fallback that opened them alone.
+  const mine = (folio) => ({ editionId: YBB, folio, tempPath: `/t/${folio}`, fileName: `wv_${YBB}_${folio}.indd`, lock: { expiresAt: later() } });
+  const checkouts = { [`${YBB}::A2`]: mine('A2'), [`${YBB}::A3`]: mine('A3') };
+  const { pages, calls } = ybb(t, { persist: { checkouts } });
   await assert.rejects(pages.openEdition(), /A2 and A3 are already open\. Check them in, then open A1–A12 as one document\./);
   assert.deepEqual(calls, []);
 });
@@ -614,7 +635,85 @@ test('an upload fails partway: Check In again sends only the pages not in yet', 
 });
 
 test('a lock broken while the document is open says what to do with it', async (t) => {
-  const { pages, store } = await withEdition(t, { hooks: { heartbeat: (f) => { if (f === 'A4') throw gone(); } } });
+  const { pages, store } = await withEdition(t, { hooks: { heartbeat: (f) => { if (f === 'A4') throw Object.assign(gone(), { lock: brian() }); } } });
   await pages.heartbeat();
   assert.match(store.state.message.text, /Use File → Save As to keep the A1–A12 document, then Check In on it to keep the other pages\./);
+});
+
+// ── Check-outs that outlive InDesign ───────────────────────────────────
+
+// A2 held on its own, as app.js restores it after InDesign quit: window
+// closed, marked restored, the version it was opened at.
+const keptA2 = (extra = {}) => ({
+  checkouts: {
+    [`${ED}::A2`]: {
+      editionId: ED, folio: 'A2', tempPath: `/tmp/wv_${ED}_A2.indd`, fileName: `wv_${ED}_A2.indd`,
+      lock: { email: 'me', expiresAt: later() }, version: 6, openedBytes: 1006, restored: true, ...extra,
+    },
+  },
+});
+
+test('every check-out and spread is written to disk as it changes, and cleared when it goes in', async (t) => {
+  const { pages, disk } = world(t);
+  await pages.openSpread('A2');
+  const last = disk[disk.length - 1];
+  assert.deepEqual(Object.keys(last.checkouts).sort(), [`${ED}::A2`, `${ED}::A3`]);
+  assert.deepEqual(Object.keys(last.spreads), [`${ED}::A2-A3`]);
+  assert.equal(last.checkouts[`${ED}::A2`].version, 6, 'the version opened, for taking a lapsed lock back');
+  await pages.checkinSpread('A2-A3');
+  assert.deepEqual(disk[disk.length - 1], { checkouts: {}, spreads: {} });
+});
+
+test('a page kept from before InDesign closed is left to you: the close sweep does not send it', async (t) => {
+  const { pages, calls } = world(t, { persist: keptA2() });
+  await pages.sweep();
+  assert.ok(!calls.some((c) => c.startsWith('read ') || c.startsWith('checkin ')), calls.join(', '));
+  assert.ok(pages.recordFor(ED, 'A2'));
+});
+
+test('Reopen opens the file you saved, never a download, and hands the page back to the sweep', async (t) => {
+  const { pages, calls, store } = world(t, { persist: keptA2() });
+  const r = await pages.reopen('A2');
+  assert.equal(r, 'A2 is open again, from the file you saved.');
+  assert.deepEqual(calls, [`reopen wv_${ED}_A2.indd`]);
+  assert.equal(pages.recordFor(ED, 'A2').restored, false);
+  assert.equal(store.state.checkouts[`${ED}::A2`].version, 6);
+});
+
+test("Reopen with the saved file gone downloads the page again, under your lock", async (t) => {
+  const goneFile = () => { throw Object.assign(new Error('not there'), { code: 'gone' }); };
+  const { pages, calls } = world(t, { persist: keptA2(), hooks: { reopen: goneFile } });
+  const r = await pages.reopen('A2');
+  assert.equal(r.kind, 'warning');
+  assert.equal(r.text, "A2's saved file is gone from this Mac, so v6 opened from the website.");
+  assert.deepEqual(calls, [`reopen wv_${ED}_A2.indd`, 'checkout A2', 'download A2', 'open A2']);
+});
+
+test('a lock that ran out with nobody on the page is taken back, quietly', async (t) => {
+  const ranOut = (f) => { if (f === 'A2') throw Object.assign(new Error('gone'), { statusCode: 423, lock: { email: 'me', expiresAt: new Date(Date.now() - 60000).toISOString() } }); };
+  const { pages, calls, store } = world(t, { persist: keptA2(), hooks: { heartbeat: ranOut } });
+  await pages.heartbeat();
+  assert.deepEqual(calls, ['heartbeat A2', 'list', 'checkout A2']);
+  assert.ok(pages.recordFor(ED, 'A2'), 'still yours');
+  assert.equal(store.state.message, undefined);
+});
+
+test('a lock that ran out on a page checked in since is let go, and says where your copy is', async (t) => {
+  const ranOut = (f) => { if (f === 'A2') throw Object.assign(new Error('gone'), { statusCode: 423 }); };
+  const w = world(t, { persist: keptA2(), hooks: { heartbeat: ranOut } });
+  w.versions.A2 = 9;
+  await w.pages.heartbeat();
+  assert.ok(!w.calls.includes('checkout A2'), 'never locked: a lock cannot be given back without a version');
+  assert.equal(w.pages.recordFor(ED, 'A2'), null);
+  assert.equal(w.store.state.message.text, 'Your lock on A2 ran out, and A2 has been checked in as v9 since. '
+    + `Your copy has NOT been uploaded. What you saved is still on this Mac: /tmp/wv_${ED}_A2.indd`);
+});
+
+test('after a restart the panel says what is still yours, naming a document once', async (t) => {
+  const { pages, store, persist } = await withEdition(t);
+  persist.restoredFolios = Object.keys(store.state.checkouts).reverse();
+  pages.resume();
+  assert.equal(store.state.message.text, 'What you had checked out when InDesign closed is still yours: A1–A12. '
+    + 'Reopen to keep working, or Check In to send what you saved.');
+  assert.deepEqual(persist.restoredFolios, [], 'said once');
 });

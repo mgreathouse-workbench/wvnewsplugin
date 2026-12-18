@@ -1475,7 +1475,9 @@ function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null, p
     }
     return {
       placed: items.length, frame: frame.name || '', folio: pc.folio, overset,
-      ...(chain ? { chain: true, folios: chain.folios, leftOver: oversetListings(frame.parentStory) } : {}),
+      ...(chain
+        ? { chain: true, folios: chain.folios, leftOver: oversetListings(frame.parentStory) }
+        : { columns: columnCountOf(frame) }),
     };
   }
   // Obits: styled blocks in one threaded column, each with its
@@ -1489,7 +1491,13 @@ function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null, p
   fitOrThread(id, doc, page, frame, CONTENT_BLOCK.widthIn, null);
   anchorInlines(id, doc, frame, { photos: photoAnchors }, { banners, photos }, 0);
   const { overset } = fitOrThread(id, doc, page, lastFrameOf(frame), CONTENT_BLOCK.widthIn, null);
-  return { placed: items.length, frame: frame.label || frame.name || '', folio: pc.folio, overset };
+  return { placed: items.length, frame: frame.label || frame.name || '', folio: pc.folio, overset, columns: columnCountOf(frame) };
+}
+
+// How many frames a placed block's story runs through: the columns the
+// panel's message names.
+function columnCountOf(frame) {
+  try { return frame.parentStory.textContainers.length || 0; } catch (e) { return 0; }
 }
 
 async function placePhotoInSelection(photo, story) {
@@ -5838,6 +5846,22 @@ async function openDownloadedPage({ editionId, folio, arrayBuffer }) {
   };
 }
 
+// Open a page or spread file the panel wrote earlier, as it is on disk: what
+// the designer last saved. Throws an Error with code 'gone' when the file is
+// no longer in the plugin's folder.
+async function reopenPageFile(fileName) {
+  const folder = await tempFolder();
+  let entry;
+  try { entry = await folder.getEntry(fileName); }
+  catch (e) { throw Object.assign(new Error(`${fileName} is not in the plugin's folder`), { code: 'gone' }); }
+  const id = host();
+  try { return await id.app.open(entry); }
+  catch (e1) {
+    try { return await id.app.open(entry.nativePath); }
+    catch (e2) { throw new Error(`Could not open ${fileName}: ${e2.message || e1.message}`); }
+  }
+}
+
 // Create a new blank InDesign document and save it to the same temp
 // path scheme `openDownloadedPage` uses. Same return shape, so the
 // caller can treat both paths identically.
@@ -6035,7 +6059,7 @@ module.exports = {
   itemsOnPage, placeMarketplaceBlockAt,
   placeAdSized, placedAdOrderIdsOnActivePage, activeDocPageCount,
   refreshPlacedAdsOnActivePage, slotIdentity,
-  openDownloadedPage, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
+  openDownloadedPage, reopenPageFile, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
   assembleSpread, splitSpread,
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
   uiBrightness, groupStoryBlock, frameToJumpFrom,

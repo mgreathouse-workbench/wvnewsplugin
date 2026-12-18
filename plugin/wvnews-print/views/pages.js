@@ -3,11 +3,12 @@
 // line: folio, snippet, state, actions.
 //
 // Spreads (DESIGN-spread-documents.md §4 and §10.4). With Setup's "Open
-// facing pages as spreads (beta)" on, the two pages of a facing pair sit
-// together and the left one offers Open Spread; a paper made as one document
-// (YBB) offers Open All Pages. A spread or document you hold is one row under
-// Checked out, with Show and Check In, whether the switch is on or not: work
-// that is open is never hidden.
+// facing pages as spreads (beta)" on, a section's centre pages sit together
+// and the left one offers Open Spread. A paper made as one document (YBB)
+// always opens whole, switch or no switch (decision 18): Open All Pages, and
+// every page's Open, open every page as one document. A spread or document
+// you hold is one row under Checked out, with Show and Check In, whether the
+// switch is on or not: work that is open is never hidden.
 
 function createPagesView({ html, cx, fmt, ui }) {
   function render(s, d) {
@@ -27,7 +28,7 @@ function createPagesView({ html, cx, fmt, ui }) {
         title: 'Pages',
         count: pages.length,
         actions: s.pageFilesLoading ? html`<span class="muted">Updating…</span>`
-          : html`${beta && d.oneDocument ? openAll(s, ed, pages, spreads, busy) : ''}${ui.action({ label: 'Refresh', action: 'refreshPages', disabled: busy, title: 'Reload locks and versions from the website' })}`,
+          : html`${d.oneDocument ? openAll(s, ed, pages, spreads, busy) : ''}${ui.action({ label: 'Refresh', action: 'refreshPages', disabled: busy, title: 'Reload locks and versions from the website' })}`,
         body: html`<div class="list">${pages.map((p) => pageRow(s, d, ed, p, spreads, busy))}</div>`,
       })}
       ${noSnippet ? html`<div class="callout callout--notice">
@@ -90,16 +91,29 @@ function createPagesView({ html, cx, fmt, ui }) {
     });
   }
 
+  // Where a held page is. "Kept from before InDesign closed" until it is
+  // reopened: the panel restored it after a quit or a crash.
+  function whereHeld(rec, isOpen) {
+    if (isOpen) return 'Open in InDesign';
+    return rec.restored ? 'Kept from before InDesign closed' : 'Window closed';
+  }
+
+  // Reopen, for a held page or spread whose window is closed: it opens the
+  // file you saved, where Open would download over it.
+  function reopenAction(ref, what, busy) {
+    return ui.action({ label: 'Reopen', action: 'reopenPage', arg: ref, disabled: busy, title: `Open the ${what} you saved again in InDesign` });
+  }
+
   function pageHeld(s, co, openNames, busy) {
     const isOpen = openNames.includes(co.fileName);
     const mins = fmt.minutesLeft(co.lock && co.lock.expiresAt, s.now);
     return html`<div class="row">
       <span class="cell-folio">${co.folio}</span>
       <span class="cell-main">
-        <span class="row-meta">${isOpen ? 'Open in InDesign' : 'Window closed'} · ${mins} min left</span>
+        <span class="row-meta">${whereHeld(co, isOpen)} · ${mins} min left</span>
       </span>
       <span class="cell-actions">
-        ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: co.folio, disabled: busy, title: 'Bring this page to the front' }) : ''}
+        ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: co.folio, disabled: busy, title: 'Bring this page to the front' }) : reopenAction(co.folio, 'page', busy)}
         ${ui.action({ label: 'Check In', action: 'checkin', arg: co.folio, disabled: busy, emphasis: true })}
       </span>
     </div>`;
@@ -116,10 +130,11 @@ function createPagesView({ html, cx, fmt, ui }) {
     return html`<div class="row">
       <span class="cell-folio cell-folio--wide">${label}</span>
       <span class="cell-main">
-        <span class="row-meta">${noun} · ${isOpen ? 'Open in InDesign' : 'Window closed'} · ${mins} min left</span>
+        <span class="row-meta">${noun} · ${whereHeld(sp, isOpen)} · ${mins} min left</span>
       </span>
       <span class="cell-actions">
-        ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: sp.key, disabled: busy, title: `Bring the ${what} to the front` }) : ''}
+        ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: sp.key, disabled: busy, title: `Bring the ${what} to the front` })
+          : sp.fileName ? reopenAction(sp.key, what, busy) : ''}
         ${ui.action({ label: 'Check In', action: 'checkinSpread', arg: sp.key, disabled: busy, emphasis: true, title: `Split the ${what} into its pages and check each one in` })}
       </span>
     </div>`;
@@ -156,14 +171,20 @@ function createPagesView({ html, cx, fmt, ui }) {
 
     const snip = p.snippetId ? s.snippetsById[p.snippetId] : null;
     const snipLabel = snip ? snip.name : (p.snippetId ? 'Snippet missing from library' : 'No snippet');
+    const openTitle = theirs
+      ? `${lock.displayName || 'Someone'} has this page. If the lock is yours from another session, it will open.`
+      : d.oneDocument ? 'Check out every page and open them in InDesign as one document' : 'Check out and open in InDesign';
 
+    // A spread whose window is closed (after a restart, say) reopens instead.
+    const spreadOpen = inSpread && spreadWindowOpen(s, spreads, co.spread);
     const primary = inSpread
-      ? ui.action({ label: 'Show', action: 'showPage', arg: p.folio, disabled: busy, title: `Bring the ${inSpread} ${inNoun} to the front` })
+      ? (spreadOpen
+        ? ui.action({ label: 'Show', action: 'showPage', arg: p.folio, disabled: busy, title: `Bring the ${inSpread} ${inNoun} to the front` })
+        : reopenAction(co.spread, inNoun, busy))
       : mineHeld
         ? ui.action({ label: 'Check In', action: 'checkin', arg: p.folio, disabled: busy, emphasis: true })
         : ui.action({
-          label: 'Open', action: 'openPage', arg: p.folio, disabled: busy || !file,
-          title: theirs ? `${lock.displayName || 'Someone'} has this page. If the lock is yours from another session, it will open.` : 'Check out and open in InDesign',
+          label: 'Open', action: 'openPage', arg: p.folio, disabled: busy || !file, title: openTitle,
         });
 
     return html`<div class="${cx('row', mineHeld && 'is-mine', isLeft && 'row--pair-left')}">
@@ -188,6 +209,13 @@ function createPagesView({ html, cx, fmt, ui }) {
       label: 'Open Spread', action: 'openSpread', arg: pair.left, disabled: busy,
       title: `Check out ${pair.left} and ${pair.right} and open them in InDesign as one spread`,
     });
+  }
+
+  // Whether a held spread's window is open. A spread whose record was lost
+  // counts as open, so its pages keep Show, which explains what happened.
+  function spreadWindowOpen(s, spreads, spreadKey) {
+    const sp = spreads.find((x) => x.key === spreadKey);
+    return !sp || !sp.fileName || (s.openDocs || []).includes(sp.fileName);
   }
 
   // "spread" or "document", as the panel's messages name them.

@@ -36,28 +36,35 @@ const HEARTBEAT_MS = 5 * 60 * 1000;   // server lock TTL is 90 minutes
 const SWEEP_MS = 10 * 1000;
 
 function createPages(ctx) {
-  const { store, run, api, id, fmt, persist, fail, host, spreadPairs, prefs } = ctx;
+  const { store, run, api, id, fmt, persist, fail, host, spreadPairs, prefs, heldDisk } = ctx;
 
   // ── Check-out records ─────────────────────────────────────────────
   //
-  // Kept on the global so a panel reload does not forget which pages are open.
-  // Keyed `<editionId>::<folio>`.
+  // Kept on the global so a panel reload does not forget which pages are open,
+  // and on disk (app.js heldDisk) so InDesign quitting or crashing does not
+  // either. Keyed `<editionId>::<folio>`. `version` is the version opened, so
+  // a lock that ran out is only taken back if the page has not moved on.
 
   const key = (editionId, folio) => `${editionId}::${folio}`;
   const held = () => Object.values(store.state.checkouts || {});
   const heldFor = (editionId) => held().filter((c) => c.editionId === editionId);
   const recordFor = (editionId, folio) => (store.state.checkouts || {})[key(editionId, folio)] || null;
 
+  function save() {
+    if (heldDisk) heldDisk.write({ checkouts: store.state.checkouts || {}, spreads: store.state.spreads || {} });
+  }
   function keep(co) {
     const checkouts = { ...store.state.checkouts, [key(co.editionId, co.folio)]: co };
     persist.checkouts = checkouts;
     store.set({ checkouts });
+    save();
   }
   function forget(editionId, folio) {
     const checkouts = { ...store.state.checkouts };
     delete checkouts[key(editionId, folio)];
     persist.checkouts = checkouts;
     store.set({ checkouts });
+    save();
     if (!Object.keys(checkouts).length) stopTimers();
   }
   function setPageFile(folio, page) {
@@ -110,12 +117,14 @@ function createPages(ctx) {
     const spreads = { ...allSpreads(), [key(sp.editionId, sp.key)]: sp };
     persist.spreads = spreads;
     store.set({ spreads });
+    save();
   }
   function forgetSpread(editionId, spreadKey) {
     const spreads = { ...allSpreads() };
     delete spreads[key(editionId, spreadKey)];
     persist.spreads = spreads;
     store.set({ spreads });
+    save();
   }
 
   // Give up on a spread that can no longer be checked in (a lock is gone),
@@ -245,6 +254,8 @@ function createPages(ctx) {
       tempPath: opened.tempPath,
       fileName: opened.fileName,
       lock: co.page && co.page.lock,
+      version: co.page ? co.page.currentVersion : null,
+      openedAt: Date.now(),
       // Length of the file as downloaded. If it is unchanged when the window
       // closes, nothing was saved, and auto check-in adds no version.
       openedBytes: opened.bytes == null ? null : opened.bytes,
@@ -255,9 +266,12 @@ function createPages(ctx) {
     return blank;
   }
 
+  // A page of a paper made as one document opens with all the others
+  // (decision 18): placed on its own, its liners run off the pasteboard.
   function open(folio) {
     const ed = store.state.edition;
     if (ed && spreadOf(recordFor(ed.id, folio))) { show(folio); return undefined; }
+    if (spreadPairs.madeAsOneDocument(ed)) return openEdition();
     return run(`Opening ${folio}`, async ({ progress }) => {
       const blank = await openPage(folio, progress);
       return blank
@@ -275,13 +289,60 @@ function createPages(ctx) {
     const sp = spreadOf(recordFor(ed.id, ref)) || spreadRecord(ed.id, ref);
     if (sp) {
       if (!id.bringPageToFront(ed.id, sp.key)) {
-        store.set({ message: { kind: 'error', text: `The ${spreadLabel(sp)} ${spreadNoun(sp)}'s window is closed. Check it in to send what you saved.` } });
+        store.set({ message: { kind: 'error', text: `The ${spreadLabel(sp)} ${spreadNoun(sp)}'s window is closed. Use Reopen to open it again, or Check In to send what you saved.` } });
       }
       return;
     }
     if (!id.bringPageToFront(ed.id, ref)) {
-      store.set({ message: { kind: 'error', text: `${ref}'s window is not open. Use Open to download it again.` } });
+      store.set({ message: { kind: 'error', text: `${ref}'s window is not open. Use Reopen to open the file you saved.` } });
     }
+  }
+
+  // Open the file you saved for a page or spread you still hold, once its
+  // window has closed: InDesign quit or crashed, or you closed it with
+  // automatic check-in off. Never a download, which would write over it. A
+  // page whose file is gone from this Mac downloads again, under your lock.
+  function reopen(ref) {
+    const ed = store.state.edition;
+    if (!ed) return undefined;
+    const co = recordFor(ed.id, ref);
+    const sp = spreadOf(co) || spreadRecord(ed.id, ref);
+    if (!co && !sp) {
+      store.set({ message: { kind: 'error', text: `${ref} is not checked out in this panel.` } });
+      return undefined;
+    }
+    const name = sp ? spreadName(sp) : ref;
+    return run(`Reopening ${sp ? spreadLabel(sp) : ref}`, async ({ progress }) => {
+      if (sp && sp.missing) {
+        throw fail(`This panel lost its record of ${name}, so it cannot reopen it. The locks run out by themselves.`);
+      }
+      const rec = sp || co;
+      if (id.findOpenDocByTempPath(rec.tempPath)) {
+        show(sp ? sp.key : ref);
+        return { kind: 'info', text: `${sp ? name[0].toUpperCase() + name.slice(1) : ref} is already open.` };
+      }
+      try {
+        await id.reopenPageFile(rec.fileName);
+      } catch (err) {
+        if (err.code !== 'gone') throw err;
+        if (sp) {
+          throw fail(`The file for ${name} is gone from this Mac, so it cannot reopen and Check In has nothing to send. `
+            + 'Its locks run out by themselves.');
+        }
+        progress('the saved file is gone: downloading the page again');
+        const again = await api.checkoutPage({ editionId: ed.id, folio: ref, host: host.hostname() });
+        await openWithCheckout(ed, ref, again, progress);
+        return { kind: 'warning', text: `${ref}'s saved file is gone from this Mac, so v${again.page && again.page.currentVersion} opened from the website.` };
+      }
+      if (sp) {
+        keepSpread({ ...sp, restored: false });
+        for (const f of sp.folios) { const c = recordFor(ed.id, f); if (c) keep({ ...c, restored: false }); }
+      } else {
+        keep({ ...co, restored: false });
+      }
+      refreshOpenDocs();
+      return `${sp ? name[0].toUpperCase() + name.slice(1) : ref} is open again, from the file you saved.`;
+    });
   }
 
   // Make `folio` the front document, opening it if it is not checked out.
@@ -299,6 +360,9 @@ function createPages(ctx) {
         throw fail(`${folio} is open but InDesign would not bring it to the front. Click its window, then try again.`);
       }
       throw fail(`${folio} is checked out but its window is closed. Check it in from the Pages tab, then try again.`);
+    }
+    if (spreadPairs.madeAsOneDocument(ed)) {
+      throw fail(`${folio} opens only with the rest of the edition, as one document, and Paginate is not available in one yet.`);
     }
     progress(`opening ${folio}`);
     await openPage(folio, progress);
@@ -446,9 +510,11 @@ function createPages(ctx) {
   const lockIsLive = (lock) => !!lock && !lock.expired && fmt.minutesLeft(lock.expiresAt) > 0;
 
   // Open a facing pair as one document. `folio` is either half. In a
-  // newspaper only a section's centre spread opens this way (decision 17).
+  // newspaper only a section's centre spread opens this way (decision 17); a
+  // paper made as one document opens whole (decision 18).
   function openSpread(folio) {
     const ed = store.state.edition;
+    if (spreadPairs.madeAsOneDocument(ed)) return openEdition();
     const pair = ed && spreadPairs.openableSpreadFor(ed, folio);
     const label = pair ? `${pair.left}–${pair.right}` : folio;
     return run(`Opening ${label}`, async ({ progress }) => {
@@ -576,6 +642,8 @@ function createPages(ctx) {
         tempPath: file.tempPath,
         fileName: file.fileName,
         lock: cos[f].page && cos[f].page.lock,
+        version: versions[f],
+        openedAt: Date.now(),
         openedBytes: file.bytes == null ? null : file.bytes,
         spread: unit.key,
       });
@@ -927,13 +995,28 @@ function createPages(ctx) {
     persist.heartbeatTimer = setInterval(() => { heartbeat().catch(() => {}); }, HEARTBEAT_MS);
   }
 
-  // After a reload: resume the timers for pages still held, and sweep once
-  // straight away — a page closed before the reload is already waiting.
+  // After a reload: resume the timers for pages still held, sweep once
+  // straight away — a page closed before the reload is already waiting — and
+  // renew the locks, which may have run out while InDesign was closed.
   function resume() {
     if (held().length) {
       console.log(`[wvnews-print] resuming for ${fmt.plural(held().length, 'held page')}`);
       startTimers();
       sweep().catch(() => {});
+      heartbeat().catch(() => {});
+    }
+    // Named as the Checked out list names them: a spread or a document once,
+    // by its pages ("A1–A12"), and pages in folio order.
+    const back = (persist.restoredFolios || []).map((k) => (store.state.checkouts || {})[k]).filter(Boolean);
+    persist.restoredFolios = [];
+    if (back.length) {
+      const names = [];
+      for (const co of back.slice().sort((a, b) => fmt.compareFolio(a.folio, b.folio))) {
+        const name = co.spread ? String(co.spread).replace('-', '–') : co.folio;
+        if (!names.includes(name)) names.push(name);
+      }
+      store.set({ message: { kind: 'info', text: `What you had checked out when InDesign closed is still yours: ${listOf(names)}. `
+        + 'Reopen to keep working, or Check In to send what you saved.' } });
     }
   }
 
@@ -948,13 +1031,46 @@ function createPages(ctx) {
           if (store.state.edition && store.state.edition.id === co.editionId) setPageFile(co.folio, r.page);
         }
       } catch (err) {
-        if (err.statusCode === 423) {
-          const sp = spreadOf(co);
-          forget(co.editionId, co.folio);
-          store.set({ message: { kind: 'error', text: `Your lock on ${co.folio} was broken by someone else. Your copy has NOT been uploaded.`
-            + (sp ? ` Use File → Save As to keep ${spreadName(sp)}, then Check In on it to keep the other ${sp.folios.length > 2 ? 'pages' : 'page'}.` : '') } });
-        }
+        if (err.statusCode !== 423) continue;
+        // Ran out (InDesign was closed, or the Mac slept) and nobody has the
+        // page now: take it back, unless it has moved on without you.
+        const theirs = err.lock && lockIsLive(err.lock) && !sameHolder(err.lock, co.lock);
+        const back = theirs ? { taken: err.lock } : await retake(co);
+        if (back.held) continue;
+        const sp = spreadOf(co);
+        forget(co.editionId, co.folio);
+        const why = back.taken ? `was taken by ${holderOf(back.taken)}`
+          : back.moved ? `ran out, and ${co.folio} has been checked in as v${back.moved} since`
+            : 'ran out and could not be renewed';
+        const keepIt = id.findOpenDocByTempPath(co.tempPath) || sp
+          ? (sp ? ` Use File → Save As to keep ${spreadName(sp)}, then Check In on it to keep the other ${sp.folios.length > 2 ? 'pages' : 'page'}.`
+            : ' Your work is still in its window: use File → Save As to keep a copy.')
+          : ` What you saved is still on this Mac: ${co.tempPath}`;
+        store.set({ message: { kind: 'error', text: `Your lock on ${co.folio} ${why}. Your copy has NOT been uploaded.${keepIt}` } });
       }
+    }
+  }
+
+  const sameHolder = (a, b) => !!a && !!b && ((a.uid && a.uid === b.uid) || (a.email && a.email === b.email));
+
+  // Take back a page whose lock ran out. Looks before locking, because a lock
+  // cannot be given back without a new version: a page someone has checked in
+  // since, or holds now, is left alone. → { held } | { moved: version } |
+  // { taken: lock } | {}
+  async function retake(co) {
+    try {
+      const rows = await api.listEditionPages(co.editionId);
+      const row = (rows || []).find((r) => r.folio === co.folio);
+      if (!row) return {};
+      if (lockIsLive(row.lock) && !sameHolder(row.lock, co.lock)) return { taken: row.lock };
+      if (co.version != null && Number(row.currentVersion) !== Number(co.version)) return { moved: row.currentVersion };
+      const r = await api.checkoutPage({ editionId: co.editionId, folio: co.folio, host: host.hostname() });
+      keep({ ...(recordFor(co.editionId, co.folio) || co), lock: r.page && r.page.lock });
+      if (store.state.edition && store.state.edition.id === co.editionId) setPageFile(co.folio, r.page);
+      console.log(`[wvnews-print] ${co.folio}: lock had run out, taken back`);
+      return { held: true };
+    } catch (err) {
+      return err.statusCode === 423 && err.lock ? { taken: err.lock } : {};
     }
   }
 
@@ -966,6 +1082,7 @@ function createPages(ctx) {
     for (const co of held()) {
       if (store.state.activity) return;                       // a user action started
       if (co.spread || co.splitFrom) continue;                // spreads: Check In only (decision 8)
+      if (co.restored) continue;                              // from before a restart: yours to send
       if (id.findOpenDocByTempPath(co.tempPath)) continue;    // still open
       let bytes;
       try { bytes = await id.readPageBytes(co.fileName); }
@@ -993,7 +1110,7 @@ function createPages(ctx) {
 
   return {
     held, heldFor, recordFor, spreadsFor, refreshFiles, refreshOpenDocs,
-    open, show, ensureFront, checkin, checkinAll, openSpread, openEdition, checkinSpread,
+    open, show, reopen, ensureFront, checkin, checkinAll, openSpread, openEdition, checkinSpread,
     rebuild, requestBuild, cancelBuild, build, refreshPlacedAds,
     setAutoCheckin, setSpreadsBeta, resume, stopTimers, sweep, heartbeat,
   };

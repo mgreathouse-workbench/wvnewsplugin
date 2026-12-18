@@ -2,11 +2,11 @@
 
 **Status:** Agreed. The InDesign spike ran on 2026-12-17: **go** (§5). Michael accepted all eleven decisions in §2 on 2026-12-17. Steps 3a and 3b are done (§8).
 §10 adds **YBB as one document**, a run of every page of the edition. Its spike is a go too, and Michael accepted its decisions 12–16 on 2026-12-17. Step 3a's code already handles a run.
-On 2026-12-18 Michael narrowed which pairs a newspaper opens as a spread: only a section's centre pages (decision 17).
+On 2026-12-18 Michael narrowed which pairs a newspaper opens as a spread: only a section's centre pages (decision 17). The same day he made YBB always open whole, switch or no switch (decision 18).
 **Date:** 2026-12-17
 **Owner:** Michael Greathouse
 **Repos touched:** `mgreathouse-workbench/wvnewsplugin` only. The server stays as it is (one optional addition in §9).
-**Target:** 0.4.0, **the Dec 26 launch build** (Michael, 2026-12-18: one plugin, with everything), behind a Setup switch that is off by default.
+**Target:** 0.4.1, **the Dec 26 launch build** (Michael, 2026-12-18: one plugin, with everything). It replaces 0.4.0, which shipped the same day without decision 18 and the step 7 fixes. Open Spread for newspapers is behind a Setup switch that is off by default.
 
 ---
 
@@ -39,10 +39,10 @@ afterwards see an ordinary single page.
 | 6 | **The partner page is locked by someone else?** | Open the free page on its own and say who has the other. Look at both locks **before** taking either. | The plugin can't release a lock without checking in a new version: breaking a lock is admin-only and plugin tokens get a 403. Taking A2 and then failing on A3 would leave A2 held for 90 minutes. |
 | 7 | **Check-in order and failure** | Heartbeat both locks first. If either is gone, upload nothing: the page still held is kept as its own check-out with its split half, and the operator sends it. Then upload left, then right. | The only remaining failure is the second upload failing after the first landed. The message names which page is in, and the spread stays open with the work in it. With a lock gone the pair can't be finished, so half a spread is never published without the operator choosing to. |
 | 8 | **Auto check-in on close?** | **Not in the first version.** A closed spread shows "Window closed · Check In". | Splitting means opening files in InDesign. Doing that from the 10-second background sweep is the riskiest part, so it comes later (open hidden, split, upload). |
-| 9 | **Rollout** | 0.4.0 after Dec 26. Setup → "Open facing pages as spreads (beta)", off by default. **Changed 2026-12-18:** 0.4.0 is the Dec 26 build, carrying this and every fix; there is no separate 0.3.x for launch. The switch stays, off by default. | The Dec 26 www build stays 0.3.1 and can't be affected. With the switch off the panel is as in 0.3.2, which step 6 checked. |
+| 9 | **Rollout** | 0.4.0 after Dec 26. Setup → "Open facing pages as spreads (beta)", off by default. **Changed 2026-12-18:** the 0.4 line is the Dec 26 build, carrying this and every fix; there is no separate 0.3.x for launch. The switch stays, off by default, and since decision 18 it governs only Open Spread in newspapers. | The Dec 26 www build stays 0.3.1 and can't be affected. With the switch off the panel is as in 0.3.2, which step 6 checked. |
 | 10 | **What works inside a spread in the first version?** | Hand editing, check-in, and the placement features made page-aware in §6.3 (display ads, liners, Publish Ads, Refresh Artwork, labelled frames, the colour gate). **Paginate** and **Place snippet** say "Not available in a spread yet" until the §6.4 coordinate work is done. | Those two place at absolute coordinates and would land on the wrong page. Refusing is safe; fixing them is the biggest single piece of work. |
 | 11 | **Build and Rebuild** | Never make spreads. A page is always built as its own file, as today. | The build path is untouched, and none of its `pages.item(0)` code has to change. |
-| 17 | **Which pairs open as a spread?** *(Michael, 2026-12-18)* | In a newspaper, **only each section's centre pair**: A6\|A7 of 12 pages, A4\|A5 of 8, B2\|B3 of a 4-page B. A section whose middle two pages don't face (3, 6 or 10 pages) has none. A paper made as one document (YBB, decision 13) keeps every facing pair, and Open All Pages. `spreadPairs.openableSpreadFor`. | The centre pages are the only pair in a newspaper that can run as a spread. Every other pair still shows as facing on the Page Grid (decision 1) but opens one page at a time. |
+| 17 | **Which pairs open as a spread?** *(Michael, 2026-12-18)* | In a newspaper, **only each section's centre pair**: A6\|A7 of 12 pages, A4\|A5 of 8, B2\|B3 of a 4-page B. A section whose middle two pages don't face (3, 6 or 10 pages) has none. A paper made as one document (YBB, decision 13) opens whole instead (decision 18). `spreadPairs.openableSpreadFor`. | The centre pages are the only pair in a newspaper that can run as a spread. Every other pair still shows as facing on the Page Grid (decision 1) but opens one page at a time. |
 
 ---
 
@@ -122,8 +122,8 @@ name. §6 lists every place that has to change.
 
 - **Pages list:** rows grouped in facing pairs. The even page of a pair gets **Open
   Spread** beside Open, shown only when the Setup switch is on and both pages have files.
-  Since decision 17 that is only a section's centre pair in a newspaper, and every pair in
-  YBB.
+  Since decision 17 that is only a section's centre pair in a newspaper. YBB has none: it
+  opens whole (decision 18).
 - **Checked out:** one row per spread, "A2–A3 · Spread · Open in InDesign · 74 min left",
   with Show and Check In.
 - **Pages tab badge:** still counts pages, so a spread counts 2.
@@ -543,9 +543,9 @@ edition (step 4):
          overset text, so a category past the first column lost its banner. The block is
          threaded first now, banners and photos go in bottom-up, and one still overset is
          left for Update Section Headers. Obituary portraits had the same problem.
-   - **Found, not fixed:** checkouts are kept only in memory, so after InDesign quits or
-     crashes the pages stay locked to their holder until the locks run out, and Open would
-     write over the saved work. Single pages already had this; a separate task.
+   - **Found here, fixed in step 7:** checkouts were kept only in memory, so after InDesign
+     quit or crashed the pages stayed locked to their holder until the locks ran out, and
+     Open would write over the saved work. Single pages already had this.
    - **Not covered:** paid photos and featured listings in a run (YBB 12-17 has none), and
      the Details text of the YBB check-in.
    - **Decision 17, 2026-12-18:** Open Spread in a newspaper is now only each section's
@@ -554,8 +554,44 @@ edition (step 4):
      other pair: "Only the centre pages of a section run as a spread, so A2 opens on its
      own." Tests: the new block in `tests/spread-pairs.test.js`, and centre and YBB cases in
      `tests/pages-view.test.js` and `tests/spreads.test.js`, whose 6-page EXT fixture
-     became a 4-page section (centre A2|A3). 215 pass. Not yet seen in InDesign.
-7. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
+     became a 4-page section (centre A2|A3). 215 pass. Seen in InDesign in step 7.
+7. **Fixes before launch (0.4.1), 2026-12-18:**
+   - **Centre pairs seen in InDesign.** EXT 12/18 (A and B sections of 12 pages each):
+     only A6 and B6 offer Open Spread.
+   - **Decision 18: YBB always opens whole.** Open All Pages shows for a paper in
+     `ONE_DOCUMENT_SITES` with the switch off as well as on. Every page's Open, and
+     `openSpread` if called, open the whole edition; `openableSpreadFor` gives YBB no pair.
+     Paginate refuses to open a YBB page on its own ("A6 opens only with the rest of the
+     edition…"). A YBB page placed on its own ran its liners off the pasteboard (step 6),
+     which this rules out.
+   - **Placement message.** Liners placed on a single page said "into the selected frame"
+     though they go in a new block. Now: "Placed 6 classifieds on A10, in a new block
+     threaded across 2 columns."
+   - **Check-outs outlive InDesign.** Every page and spread record is written to
+     localStorage (`wvnews-print.held.v1`) as it changes. On the next start the panel
+     restores them marked `restored` and goes back to the edition of the newest.
+     - The page files stay in the plugin's temp folder across a restart (checked: files
+       from before the 11:25 restart were still there).
+     - Held rows whose window is closed offer **Reopen**, which opens the saved file and
+       never downloads. A page whose file is gone downloads again under your lock.
+     - The close sweep leaves a restored record alone until it is reopened, so nothing is
+       checked in behind your back after a quit or a crash.
+     - A lock that ran out while InDesign was closed is taken back on the first heartbeat,
+       after a look: not if someone else holds the page, and not if it has been checked in
+       since. Then the record goes, and the message says where your saved copy is.
+   - **Jump Page is still there:** Budget → a story → Jump (Capture, Drop Jump), and Build's
+     automatic jump page for a snippet with `jumpstory-N` wells. Not yet tested.
+   - **Seen in InDesign (0.4.1, staging):** with the switch off, YBB 12-17 offered Open All
+     Pages and no Open Spread, and Open on A6 opened A1–A12 as one document. InDesign was
+     quit with it checked out and started again, twice: the panel went straight back to
+     YBB 12-17, showed "A1–A12 · One document · Kept from before InDesign closed" with
+     Reopen and Check In, and said so in a note. Reopen opened the saved file from the
+     plugin's folder, with no download. After the second restart Check In split the saved
+     file and sent all 12 pages (A1 v4 … A12 v3) without the window being opened.
+   - **Not yet seen in InDesign:** the new single-page message, and a lapsed lock taken
+     back (it needs a lock left to run out for 90 minutes). Both are covered by tests.
+   - Tests: 227 pass.
+8. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
    and auto check-in for spreads (decision 8).
 
 Steps 1–6 are several working sessions, not one. Step 3 is the largest and riskiest.
@@ -614,9 +650,10 @@ histories.
 | # | Question | Proposal | Why |
 |---|----------|----------|-----|
 | 12 | **One concept or two?** | One. The spread record becomes a **run of pages**: its folios in edition order, and which of them face each other. A facing pair is a run of two. Assembly, split, check-in order, the lost-lock rule (decision 7) and every guard in §3.4 are the same code. | The spike joined 12 pages with the same calls as a pair, and no guard cares how many pages a document holds. |
-| 13 | **Which papers offer it?** | The papers listed in the plugin's config, `ONE_DOCUMENT_SITES`, starting with YBB (`your-bulletin-board`). The button shows only when the Setup switch (decision 9) is on as well. | YBB is the only paper made this way. A setting on the website would be a server change; adding a paper here is a one-line release. |
+| 13 | **Which papers offer it?** | The papers listed in the plugin's config, `ONE_DOCUMENT_SITES`, starting with YBB (`your-bulletin-board`). ~~The button shows only when the Setup switch (decision 9) is on as well.~~ Since decision 18 the switch plays no part. | YBB is the only paper made this way. A setting on the website would be a server change; adding a paper here is a one-line release. |
 | 14 | **Someone else has one of the pages** | Look at every lock first. If anyone else has a page, take nothing and say who has what. If a lock is lost to a race while locking, the pages already locked open on their own. | Eleven of twelve pages joined would leave a hole the liners can't flow across. A pair keeps decision 6. |
 | 15 | **The liner story crosses every page edge** | **It is cut at check-in, not refused.** A story is the liner story when every frame of it is labelled `classified-body`. Any other story across a page edge is still refused (decision 5). Liner text that doesn't fit (overset) refuses check-in, naming how much is left over. | Cutting is what makes the one document worth having, and the spike showed the cut moves nothing (§10.3). Overset liners would be dropped by the cut, and those are paid ads. |
+| 18 | **Does YBB ever open a page on its own?** *(Michael, 2026-12-18)* | **No.** "YBB should always open all pages in spread, one document that splits when done." Open All Pages shows whether the Setup switch is on or off, every page's Open opens the whole edition, there is no Open Spread on a YBB pair, and Paginate will not open a YBB page alone. | A YBB page on its own is the wrong place to set liners: they run off the pasteboard, and the story can't run around the ads from page to page. |
 | 16 | **How many liner frames on a page?** | One per page in the first version, threaded page to page. A liner story with two frames on one page refuses check-in, naming the page. | The spike tested one frame per page. Cutting two frames threaded on one page loses that thread, which nobody has looked at yet. Try it in 3b before allowing it. |
 
 ### 10.3 The spike: done 2026-12-17, go
@@ -686,7 +723,8 @@ InDesign doesn't have, so featured ads printed at 1pt instead of 3pt. Fixed on `
 ### 10.4 Panel
 
 - **Pages tab:** for a paper in `ONE_DOCUMENT_SITES`, **Open All Pages**, once every page
-  has a file.
+  has a file, with the Setup switch on or off (decision 18). Each page's Open does the
+  same; its tooltip says so.
   - *Step 5:* it sits at the head of the Pages list, beside Refresh. Once an edition is
     built, Build becomes "Rebuild All Pages…" at the foot of the list, which replaces hand
     edits, so the everyday button is kept away from it.

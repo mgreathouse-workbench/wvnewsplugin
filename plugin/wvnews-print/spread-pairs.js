@@ -111,14 +111,14 @@ function madeAsOneDocument(edition) {
   return !!edition && (CONFIG.ONE_DOCUMENT_SITES || []).includes(edition.siteId);
 }
 
-// The pair a page may open with as one spread document, or null. A paper made
-// as one document may open any facing pair; a newspaper only a section's
-// centre spread (decision 17).
+// The pair a page may open with as one spread document, or null. A newspaper
+// opens only a section's centre spread (decision 17). A paper made as one
+// document has none: every Open opens all of its pages together (decision 18).
 //
 // edition: { siteId, pages: [{ folio, … }] }. The result as spreadFor's.
 function openableSpreadFor(edition, folio) {
-  if (!edition) return null;
-  return madeAsOneDocument(edition) ? spreadFor(edition.pages, folio) : centreSpreadFor(edition.pages, folio);
+  if (!edition || madeAsOneDocument(edition)) return null;
+  return centreSpreadFor(edition.pages, folio);
 }
 
 // The whole edition as one run of pages, for a paper made as one document
