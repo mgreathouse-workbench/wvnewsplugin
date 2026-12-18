@@ -4818,21 +4818,8 @@ async function placeClassifiedSection(page, spread, items, styleMap, doc) {
           } catch (e) { /* body emphasis is secondary to the headline */ }
         }
         if (look.frameWeightPt) {
-          try {
-            para.paragraphBorderOn = true;
-            para.paragraphBorderWeight = look.frameWeightPt;
-            para.paragraphBorderColor = doc.colors.item('Black');
-            // Without insets the border sits on the type; without space the
-            // borders of two adjacent featured ads collide into one box.
-            para.paragraphBorderTopOffset = 3;
-            para.paragraphBorderBottomOffset = 3;
-            para.paragraphBorderLeftOffset = 3;
-            para.paragraphBorderRightOffset = 3;
-            para.spaceBefore = 6;
-            para.spaceAfter = 6;
-          } catch (e) {
-            console.warn('[wvnews-print] featured border unavailable:', e?.message || e);
-          }
+          const refused = setFeaturedBorder(para, doc, look.frameWeightPt);
+          if (refused.length) console.warn('[wvnews-print] featured border: InDesign refused', refused.join(', '));
         }
       }
       console.log(`[wvnews-print] classifieds: styled ${adPara.length} paid add-on(s)`);
@@ -4841,6 +4828,39 @@ async function placeClassifiedSection(page, spread, items, styleMap, doc) {
     }
   }
   return placedIds;
+}
+
+// The frame a featured classified paid for, as a paragraph border.
+//
+// The weight is set on each of the four sides. This used to assign
+// `paragraphBorderWeight`, which InDesign does not have: UXP took it as a
+// plain JS property and drew the border at InDesign's 1pt default, so an ad
+// sold with a 3pt frame printed a 1pt one (found 2026-12-17 by running the
+// old lines as UXP on a scratch document). ExtendScript throws on the same
+// line instead, which would skip everything after it.
+//
+// Each setting goes on by itself, so one InDesign refuses cannot cost the
+// rest. → the names of any it refused.
+function setFeaturedBorder(para, doc, weightPt) {
+  const refused = [];
+  const set = (name, value) => {
+    try { para[name] = typeof value === 'function' ? value() : value; } catch { refused.push(name); }
+  };
+  set('paragraphBorderOn', true);
+  set('paragraphBorderTopLineWeight', weightPt);
+  set('paragraphBorderBottomLineWeight', weightPt);
+  set('paragraphBorderLeftLineWeight', weightPt);
+  set('paragraphBorderRightLineWeight', weightPt);
+  set('paragraphBorderColor', () => doc.colors.item('Black'));
+  // Without insets the border sits on the type; without space the borders
+  // of two adjacent featured ads collide into one box.
+  set('paragraphBorderTopOffset', 3);
+  set('paragraphBorderBottomOffset', 3);
+  set('paragraphBorderLeftOffset', 3);
+  set('paragraphBorderRightOffset', 3);
+  set('spaceBefore', 6);
+  set('spaceAfter', 6);
+  return refused;
 }
 
 // Obituary: text-only into 'obituary-body' (falls back to 'classified-body').
@@ -5631,4 +5651,5 @@ module.exports = {
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
   uiBrightness, groupStoryBlock, frameToJumpFrom,
   liveAreaOrigin, adSlotBounds,
+  placeClassifiedSection, setFeaturedBorder,
 };
