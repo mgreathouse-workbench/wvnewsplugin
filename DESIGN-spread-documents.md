@@ -124,6 +124,18 @@ name. §6 lists every place that has to change.
 - **Pages tab badge:** still counts pages, so a spread counts 2.
 - **Setup:** "Open facing pages as spreads (beta)", off by default.
 
+Done in step 5:
+- **Facing pairs** sit together with the switch on: no rule between the two rows.
+- **Open Spread** goes on the left (even) page. It only shows when both pages have a file
+  and you hold neither.
+- **The pages of a spread you hold** show "You", with a tooltip naming the spread. They
+  offer Show, which brings the spread forward, and no Rebuild or Check In of their own.
+- **Checked out** keeps one row per spread with the switch off too. Turning the switch off
+  only hides the Open buttons. Work that is open is never hidden.
+- **The switch** is kept in UXP `localStorage`, under `wvnews-print.prefs.v1`, so it lasts
+  past an InDesign restart. It is the plugin's first saved setting; tokens stay in the
+  keychain.
+
 ---
 
 ## 5. The spike: done 2026-12-17, go
@@ -380,6 +392,16 @@ spread documents, and recheck on other editions' templates (§5.3).
   - an open spread counts as its pages' files;
   - Place Classifieds refuses what check-in would refuse;
   - the Marketplace messages, and the folio placements are recorded under.
+- **The Pages tab and Setup** (`tests/pages-view.test.js`, step 5), rendered to text:
+  - with the switch off, the tab is as before;
+  - Open Spread on each pair's left page, only with both files and neither page held;
+  - Open All Pages for YBB only, once every page has a file, and not while it is open;
+  - a held spread or document is one row with Show and Check In, the switch on or off,
+    even after its record is lost;
+  - the switch is saved.
+- **Wiring** (`tests/structure.test.js`): every action and change a view names has a
+  handler in `app.js`. A missing one only logs a warning, so a new button could otherwise
+  look right and do nothing.
 
 **InDesign:** before every release that touches spreads, run `dev/check-spread-files.mjs` on
 copies of a pair and of a whole YBB edition (§8, 3b). It runs the plugin's own
@@ -475,8 +497,18 @@ edition (step 4):
      | Legals | Three 4-column notices on A3 were refused before any frame was drawn. |
 
      The `run` and `pair` cases still pass: 2,684 liner lines, none moved.
-5. **`views/pages.js`** and the Setup switch, with Open All Pages for the papers in
-   `ONE_DOCUMENT_SITES` (decision 13).
+5. **Done: `views/pages.js`** and the Setup switch, with Open All Pages for the papers in
+   `ONE_DOCUMENT_SITES` (decision 13). The panel now matches §4 and §10.4.
+   - **Setup → Options:** "Open facing pages as spreads (beta)", off by default and saved
+     (§4).
+   - **`config.js`:** `ONE_DOCUMENT_SITES: ['your-bulletin-board']`.
+   - **`app.js`:** the handlers for Open Spread, Open All Pages, Check In on a spread and
+     the switch. It also tells the view which pair a folio is half of, and whether the
+     paper is made as one document.
+   - **Tests:** `tests/pages-view.test.js`, and the wiring check in `tests/structure.test.js`
+     (§7). 199 pass.
+   - **Not yet seen in InDesign.** The tests read the markup the panel renders, not the
+     panel itself. Step 6 is the first time it is clicked.
 6. **Staging test** on YBB as a whole edition and a broadsheet edition's pairs, then the
    0.4.0 build.
 7. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
@@ -610,8 +642,12 @@ InDesign doesn't have, so featured ads printed at 1pt instead of 3pt. Fixed on `
 
 ### 10.4 Panel
 
-- **Pages tab:** for a paper in `ONE_DOCUMENT_SITES`, **Open All Pages** beside Build,
-  once every page has a file.
+- **Pages tab:** for a paper in `ONE_DOCUMENT_SITES`, **Open All Pages**, once every page
+  has a file.
+  - *Step 5:* it sits at the head of the Pages list, beside Refresh. Once an edition is
+    built, Build becomes "Rebuild All Pages…" at the foot of the list, which replaces hand
+    edits, so the everyday button is kept away from it.
+  - It goes while the edition is open as one document.
 - **Checked out:** one row, "A1–A12 · One document · Open in InDesign · 74 min left", with
   Show and Check In.
 - Every message a pair gives in §3.4 says "the A1–A12 document" instead of "the A2–A3

@@ -36,7 +36,7 @@ const HEARTBEAT_MS = 5 * 60 * 1000;   // server lock TTL is 90 minutes
 const SWEEP_MS = 10 * 1000;
 
 function createPages(ctx) {
-  const { store, run, api, id, fmt, persist, fail, host, spreadPairs } = ctx;
+  const { store, run, api, id, fmt, persist, fail, host, spreadPairs, prefs } = ctx;
 
   // ── Check-out records ─────────────────────────────────────────────
   //
@@ -896,6 +896,15 @@ function createPages(ctx) {
     store.set({ autoCheckin: !!on });
   }
 
+  // Setup → "Open facing pages as spreads (beta)" (decision 9). It only
+  // shows or hides Open Spread and Open All Pages: a spread already open
+  // stays on the Pages tab with its Check In either way.
+  function setSpreadsBeta(on) {
+    persist.spreadsBeta = !!on;
+    if (prefs) prefs.write({ spreadsBeta: !!on });
+    store.set({ spreadsBeta: !!on });
+  }
+
   // ── Background: lock heartbeat and the close sweep ────────────────
   //
   // Timers live on the global and are cleared before new ones start, so a
@@ -981,7 +990,7 @@ function createPages(ctx) {
     held, heldFor, recordFor, spreadsFor, refreshFiles, refreshOpenDocs,
     open, show, ensureFront, checkin, checkinAll, openSpread, openEdition, checkinSpread,
     rebuild, requestBuild, cancelBuild, build, refreshPlacedAds,
-    setAutoCheckin, resume, stopTimers, sweep, heartbeat,
+    setAutoCheckin, setSpreadsBeta, resume, stopTimers, sweep, heartbeat,
   };
 }
 

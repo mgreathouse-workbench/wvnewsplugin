@@ -32,3 +32,25 @@ test('the stylesheet does not depend on host colour variables', () => {
   const css = read('styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
   assert.equal(/var\(--uxp-host/.test(css), false);
 });
+
+// A name the markup sends that app.js has no handler for only logs a
+// warning, so a new button can look fine and do nothing. Every action and
+// change a view names must be in app.js's handler tables.
+test('every action and change a view names has a handler in app.js', () => {
+  const app = read('app.js');
+  const table = (kind) => {
+    const body = app.split(`    ${kind}: {`)[1].split('\n    },')[0];
+    return new Set([...body.matchAll(/^\s+([a-zA-Z]+): \(/gm)].map((m) => m[1]));
+  };
+  const click = table('click');
+  const change = table('change');
+  const views = jsIn('views').map(read).join('\n');
+  const named = (re) => [...new Set([...views.matchAll(re)].map((m) => m[1]))];
+  // `action: 'openSpread'` in a ui.action() call, or data-action="openSpread"
+  // written out. A name in a ${…} is a helper's parameter, not a button.
+  const actions = named(/(?:\baction: '|data-action=")([a-zA-Z]+)/g);
+  const changes = named(/(?:\bchange: '|data-change=")([a-zA-Z]+)/g);
+  assert.ok(actions.includes('openSpread') && changes.includes('setSpreadsBeta'), 'the scan finds names');
+  assert.deepEqual(actions.filter((a) => !click.has(a)), []);
+  assert.deepEqual(changes.filter((c) => !change.has(c)), []);
+});

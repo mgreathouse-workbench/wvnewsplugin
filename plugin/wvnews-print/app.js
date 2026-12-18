@@ -102,6 +102,20 @@ const { createMarketplaceView } = require('./views/marketplace.js');
 const { createSetupView } = require('./views/setup.js');
 const { createOverlays } = require('./views/overlays.js');
 
+// ── Preferences that outlive InDesign ─────────────────────────────────
+// UXP keeps a plugin's localStorage on disk. Only settings go here, never
+// tokens (storage.js keeps those in the keychain). If it cannot be read or
+// written, a setting lasts until InDesign quits, on the global below.
+const PREFS_KEY = 'wvnews-print.prefs.v1';
+const prefs = {
+  read() {
+    try { return JSON.parse(globalThis.localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch { return {}; }
+  },
+  write(patch) {
+    try { globalThis.localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs.read(), ...patch })); } catch { /* see above */ }
+  },
+};
+
 // ── State that outlives a panel reload ────────────────────────────────
 // Checkouts, the edition you were in, the pending jump and your preferences
 // live on the global, so reloading the panel puts you back where you were.
@@ -140,6 +154,8 @@ const store = createStore({
   checkouts: persist.checkouts || {},
   spreads: persist.spreads || {},
   autoCheckin: persist.autoCheckin !== false,
+  // Setup → "Open facing pages as spreads (beta)": off unless turned on.
+  spreadsBeta: persist.spreadsBeta != null ? !!persist.spreadsBeta : !!prefs.read().spreadsBeta,
   confirmBuild: false,
   openDocs: [],
   frontFolio: '',
@@ -170,7 +186,7 @@ const host = {
     try { return require('os').hostname() || ''; } catch { return ''; }
   },
 };
-const ctx = { store, run, fail, api, auth, id, fmt, persist, host, colorPlacement, adPiece, spreadPairs };
+const ctx = { store, run, fail, api, auth, id, fmt, persist, prefs, host, colorPlacement, adPiece, spreadPairs };
 ctx.session = createSession(ctx);
 ctx.editions = createEditions(ctx);
 ctx.pages = createPages(ctx);
@@ -200,8 +216,14 @@ const shell = createShell({ ...viewDeps, views, meta });
 
 // What the views may ask beyond raw state. Pure reads — no InDesign calls.
 function derived(s) {
+  const pages = (s.edition && s.edition.pages) || [];
   return {
     heldFor: ctx.pages.heldFor,
+    spreadsFor: ctx.pages.spreadsFor,
+    // The facing pair a folio is half of, or null (spread-pairs.js).
+    pairOf: (folio) => spreadPairs.spreadFor(pages, folio),
+    // This paper is made as one document (config.js, decision 13).
+    oneDocument: !!(s.edition && (CONFIG.ONE_DOCUMENT_SITES || []).includes(s.edition.siteId)),
     pagesWithStories: ctx.budget.pagesWithStories,
     isPlaced: ctx.budget.isPlaced,
     profile: s.edition ? SITE_TO_PUB_PROFILE[s.edition.siteId] || null : null,
@@ -261,6 +283,9 @@ createEvents({
       showPage: (folio) => P.show(folio),
       checkin: (folio) => P.checkin(folio),
       checkinAll: () => P.checkinAll(),
+      openSpread: (folio) => P.openSpread(folio),
+      openEdition: () => P.openEdition(),
+      checkinSpread: (spreadKey) => P.checkinSpread(spreadKey),
       rebuildPage: (folio) => P.rebuild(folio),
       buildPages: () => P.requestBuild(),
       confirmBuild: () => P.build(),
@@ -294,6 +319,7 @@ createEvents({
       commitSections: () => E.commitSections(),
       setBlock: (value) => B.setBlock(value),
       setAutoCheckin: (value) => P.setAutoCheckin(value),
+      setSpreadsBeta: (value) => P.setSpreadsBeta(value),
     },
     input: {
       setSignInCode: (value) => S.setSignInCode(value),

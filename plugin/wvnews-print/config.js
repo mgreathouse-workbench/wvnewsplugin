@@ -18,6 +18,11 @@ const CONFIG = {
   SERVER_BASE: 'https://staging.wvnews.com',
   CLIENT_ID:   'wvnews-print',
   OOB_REDIRECT: 'urn:ietf:wg:oauth:2.0:oob',
+  // Papers made as one document: the Pages tab offers Open All Pages for
+  // them, when Setup's "Open facing pages as spreads (beta)" is on
+  // (DESIGN-spread-documents.md §10, decision 13). Site ids as the System
+  // spells them. Adding a paper here is a one-line release.
+  ONE_DOCUMENT_SITES: ['your-bulletin-board'],
 };
 
 module.exports = { CONFIG };
