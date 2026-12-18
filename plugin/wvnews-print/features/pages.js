@@ -843,8 +843,10 @@ function createPages(ctx) {
       if (!page) throw fail(`${folio} is not a page of ${ed.id}.`);
       refuseSpreadPages(ed.id, [folio], `rebuild ${folio}`);
       closeForBuild(ed.id, [folio]);
-      const result = await id.buildEditionPages({ ...ed, pages: [page] }, store.state.snippetsById,
-        (p) => progress(PHASE[p.phase] || p.phase));
+      // The whole edition, building only this page: Build still finds the
+      // jump page, so a page that jumps keeps its "See SLUG, A11" lines.
+      const result = await id.buildEditionPages(ed, store.state.snippetsById,
+        (p) => progress(PHASE[p.phase] || p.phase), { only: [folio] });
       const r = (result.results || [])[0];
       if (!r) throw fail('The build reported nothing for this page.');
       const note = r.saved ? retireSuperseded(ed.id, folio) : null;

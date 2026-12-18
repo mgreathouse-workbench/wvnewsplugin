@@ -132,7 +132,7 @@ function world(t, opts = {}) {
     },
     async saveAndReadPageBytes({ fileName }) { calls.push(`save ${fileName}`); return bytesOf(8888); },
     closeOpenPageDoc: () => ({ found: 0, closed: 0 }),
-    async buildEditionPages() { calls.push('build'); return { results: [] }; },
+    async buildEditionPages(...args) { calls.push('build'); return hooks.build ? hooks.build(...args) : { results: [] }; },
   };
 
   const ctx = {
@@ -716,4 +716,19 @@ test('after a restart the panel says what is still yours, naming a document once
   assert.equal(store.state.message.text, 'What you had checked out when InDesign closed is still yours: A1–A12. '
     + 'Reopen to keep working, or Check In to send what you saved.');
   assert.deepEqual(persist.restoredFolios, [], 'said once');
+});
+
+// ── Rebuild one page ───────────────────────────────────────────────────
+
+test('Rebuild on one page builds only it, from the whole edition, so Build still finds the jump page', async (t) => {
+  let seen = null;
+  const build = (ed, _snips, _progress, opts) => {
+    seen = { folios: ed.pages.map((p) => p.folio), opts };
+    return { results: [{ folio: 'A3', saved: true, placed: true, version: 5, diag: ['JUMP NOT UPDATED — the rest of "DATA CENTER" …'] }] };
+  };
+  const { pages } = world(t, { hooks: { build } });
+  const r = await pages.rebuild('A3');
+  assert.deepEqual(seen, { folios: FOLIOS_EXT, opts: { only: ['A3'] } });
+  assert.equal(r.text, 'Rebuilt A3 as v5.');
+  assert.match(r.details, /JUMP NOT UPDATED/);
 });

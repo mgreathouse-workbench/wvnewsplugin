@@ -10,6 +10,10 @@
 //     jump printed "(Continued from Page 3)" and "See JUMPTEST, 10". It now
 //     prints the folio, as Build's automatic jumps already did.
 //
+// And Build says so when a jump or a headline will not print (found in the
+// EXT Dec 18 rehearsal on staging, the same day), with each continuation
+// headed by its slug as the manual jump heads one.
+//
 //   npm test
 
 const test = require('node:test');
@@ -22,6 +26,8 @@ const fake = {
   MeasurementUnits: { POINTS: 'POINTS' },
   ScriptLanguage: { UXPSCRIPT: 'UXPSCRIPT' },
   UndoModes: { ENTIRE_SCRIPT: 'ENTIRE_SCRIPT' },
+  AutoSizingReferenceEnum: { TOP_LEFT_POINT: 'TOP_LEFT_POINT' },
+  AutoSizingTypeEnum: { HEIGHT_ONLY: 'HEIGHT_ONLY' },
 };
 const PLUGIN = path.join(__dirname, '..', 'plugin', 'wvnews-print');
 const realLoad = Module._load;
@@ -225,6 +231,162 @@ test('Build\'s automatic jump also moves the cut back until its jump line shows'
   assert.ok(story.contents.endsWith('\rSee COUNCIL, A10'));
   const body = story.contents.slice(0, story.contents.lastIndexOf('\rSee COUNCIL, A10'));
   assert.equal(words(`${body} ${overflow}`), words(TEXT));
+});
+
+test('Build\'s jump line that cannot be made to show goes in the build summary', () => {
+  const story = fakeStory('No sentence ends anywhere in this story at all', 20);
+  const frame = fakeFrame(story, 20, '3');
+  const doc = fakeDoc('wv_EXT_121826_A3.indd', 'A3', [story]);
+  const summary = [];
+  id.captureOverflow(doc, frame, {}, 'council', 'A11', (line) => summary.push(line));
+  assert.equal(summary.length, 1);
+  assert.match(summary[0], /^JUMP LINE HIDDEN — "See COUNCIL, A11" is in overset text/);
+});
+
+// ── The jump page Build fills ─────────────────────────────────────────
+//
+// Found on staging, 2026-12-18 (EXT Dec 18, A3 → A12, then A3 → A11): each
+// continuation was headed only "Continued from Page A3", and Build said
+// "filled 2 continuations" when a full-page ad's text wrap hid both, and
+// when both ran past their wells.
+
+function labelled(story, capacity, label) {
+  const frame = fakeFrame(story, capacity, '11');
+  frame.label = label;
+  frame.textFramePreferences = {};
+  return frame;
+}
+
+// A jumplanding page: `wells` is the capacity of each jumpstoryN, in order.
+function jumpPage(wells, { headlines = true } = {}) {
+  const items = [];
+  const frames = wells.map((capacity, i) => {
+    const body = labelled(fakeStory('', capacity), capacity, `jumpstory${i + 1}`);
+    const head = headlines ? labelled(fakeStory('', 1000), 1000, `jumpheadline${i + 1}`) : null;
+    items.push(body);
+    if (head) items.push(head);
+    return { body, head };
+  });
+  return { page: { allPageItems: items }, frames };
+}
+
+const queued = (slug, from, text) => ({ slug, sourceFolio: from, text });
+const DATA = 'Voters in North Berwick approved a prohibition. '.repeat(10).trim();
+const REVENUE = 'The state enacted an income tax cut in 2023. '.repeat(10).trim();
+
+test('Build heads each continuation with its slug, as Drop Jump does', () => {
+  const { page, frames } = jumpPage([5000, 5000]);
+  const doc = fakeDoc('wv_EXT_121826_A11.indd', 'A11', []);
+  const summary = [];
+  const queue = [queued('Data center', 'A3', DATA), queued('October revenue', 'A3', REVENUE)];
+  assert.equal(id.fillJumpLanding(doc, page, null, queue, {}, { diag: summary, folio: 'A11' }), 2);
+  assert.equal(frames[0].head.parentStory.contents, 'DATA CENTER\r(Continued from Page A3)');
+  assert.equal(frames[1].head.parentStory.contents, 'OCTOBER REVENUE\r(Continued from Page A3)');
+  assert.deepEqual(frames[0].head.parentStory.styled, [[0, 'JC1 Continued Keyword'], [1, 'JC2 Continued']]);
+  assert.equal(frames[0].head.textFramePreferences.autoSizingType, 'HEIGHT_ONLY', 'grown to show both lines');
+  assert.equal(frames[0].body.parentStory.contents, DATA);
+  assert.deepEqual(summary, [], 'nothing to warn about when both show');
+});
+
+test('with no jumpheadline frame, the header goes at the top of the well', () => {
+  const { page, frames } = jumpPage([5000], { headlines: false });
+  const doc = fakeDoc('wv_EXT_121826_A11.indd', 'A11', []);
+  id.fillJumpLanding(doc, page, null, [queued('Data center', 'A3', DATA)], {}, { folio: 'A11' });
+  const [keyword, continued, blank, ...rest] = frames[0].body.parentStory.contents.split('\r');
+  assert.equal(keyword, 'DATA CENTER');
+  assert.equal(continued, '(Continued from Page A3)');
+  assert.equal(blank, '');
+  assert.equal(rest.join('\r'), DATA);
+});
+
+test('the build summary says when a continuation is hidden, overset or not placed', () => {
+  // Well 1 shows nothing (an ad's wrap covers it), well 2 is too short, and a
+  // third story has no well left.
+  const { page } = jumpPage([0, 100]);
+  const doc = fakeDoc('wv_EXT_121826_A12.indd', 'A12', []);
+  const summary = [];
+  const queue = [queued('Data center', 'A3', DATA), queued('October revenue', 'A3', REVENUE), queued('Road work', 'A5', 'Crews began. '.repeat(20))];
+  id.fillJumpLanding(doc, page, null, queue, {}, { diag: summary, folio: 'A12' });
+  assert.equal(summary.length, 3);
+  assert.match(summary[0], /^JUMP HIDDEN — none of "DATA CENTER" from A3 shows in jumpstory1 on A12\. .*"See DATA CENTER, A12" find nothing\.$/);
+  assert.match(summary[1], new RegExp(`^JUMP OVERSET — ${(REVENUE.length - 100).toLocaleString()} of ${REVENUE.length.toLocaleString()} characters of "OCTOBER REVENUE" from A3 do not fit jumpstory2 on A12\\.`));
+  assert.match(summary[2], /^JUMP NOT PLACED — no jumpstory well left on A12 for "ROAD WORK" from A5 \(260 characters\)\. A5 still says "See ROAD WORK, A12"\.$/);
+});
+
+// ── Rebuilding one page of an edition that jumps ──────────────────────
+//
+// Rebuilt on its own, A3 had no jump page in its run: its stories were cut
+// off with no "See …" line, and nothing said so. A11 rebuilt on its own came
+// out empty, also unsaid.
+
+const EDITION = ['A1', 'A2', 'A3', 'A4', 'A11', 'A12'].map((folio) => ({ folio }));
+const isJump = (p) => p.folio === 'A11';
+
+test('a full build makes every page, the jump page last', () => {
+  const run = id.planBuildRun(EDITION, isJump);
+  assert.deepEqual(run.order.map((i) => run.pages[i].folio), ['A1', 'A2', 'A3', 'A4', 'A12', 'A11']);
+  assert.deepEqual([run.partial, run.jumpFolio, run.jumpInRun], [false, 'A11', true]);
+});
+
+test('rebuilding A3 alone still knows its stories jump to A11', () => {
+  const run = id.planBuildRun(EDITION, isJump, ['A3']);
+  assert.deepEqual(run.pages.map((p) => p.folio), ['A3']);
+  assert.deepEqual([run.partial, run.jumpFolio, run.jumpInRun], [true, 'A11', false]);
+});
+
+test('A3 rebuilt alone says its continuations on A11 were not updated', () => {
+  const run = id.planBuildRun(EDITION, isJump, ['A3']);
+  const queue = [queued('Data center', 'A3', DATA), queued('October revenue', 'A3', REVENUE)];
+  const lines = id.jumpRunNotes(run, 'A3', false, queue);
+  assert.deepEqual(lines, [
+    `JUMP NOT UPDATED — the rest of "DATA CENTER" (${DATA.length} characters) belongs on A11, which was not rebuilt. `
+      + 'Rebuild All Pages, or use Capture and Drop Jump to replace it there.',
+    `JUMP NOT UPDATED — the rest of "OCTOBER REVENUE" (${REVENUE.length} characters) belongs on A11, which was not rebuilt. `
+      + 'Rebuild All Pages, or use Capture and Drop Jump to replace it there.',
+  ]);
+  assert.equal(queue.length, 0, 'nothing in this run would pour them');
+});
+
+test('A11 rebuilt alone says it has no continuations, and where the old ones are', () => {
+  const run = id.planBuildRun(EDITION, isJump, ['A11']);
+  assert.deepEqual(id.jumpRunNotes(run, 'A11', true, []), [
+    'JUMP PAGE REBUILT ON ITS OWN — A11 gets continuations only from pages rebuilt with it, so none are on it now. '
+      + 'Rebuild All Pages to pour them all in; the ones it had are in its earlier versions on the website.',
+  ]);
+});
+
+test('a full build, or an edition with no jump page, adds nothing', () => {
+  const full = id.planBuildRun(EDITION, isJump);
+  const queue = [queued('Data center', 'A3', DATA)];
+  assert.deepEqual(id.jumpRunNotes(full, 'A3', false, queue), []);
+  assert.equal(queue.length, 1, 'left for A11');
+  assert.deepEqual(id.jumpRunNotes(full, 'A11', true, queue), []);
+  const none = id.planBuildRun(EDITION, () => false, ['A3']);
+  assert.deepEqual(id.jumpRunNotes(none, 'A3', false, []), []);
+});
+
+// ── Headlines ─────────────────────────────────────────────────────────
+
+test('a headline longer than its frame is named in the build summary', async () => {
+  const headline = 'Data center restrictions win overwhelming support in communities across 10 states';
+  const head = labelled(fakeStory('', 53), 53, 'headline-1');
+  const doc = fakeDoc('wv_EXT_121826_A3.indd', 'A3', []);
+  fake.app = fakeApp([doc], doc, []);
+  const summary = [];
+  await id.placeStoryAsset({ allPageItems: [head] }, null,
+    { id: 'Qi9', frameKey: 'story-1', headline }, {}, { folio: 'A3', diag: summary });
+  assert.equal(head.parentStory.contents, headline);
+  assert.deepEqual(summary, [`HEADLINE CUT OFF — "Data center restrictions win overwhelming support…" shows 53 of ${headline.length} characters in its frame on A3. Shorten it, or make the headline frame bigger.`]);
+});
+
+test('a headline that fits says nothing', async () => {
+  const head = labelled(fakeStory('', 200), 200, 'headline-1');
+  const doc = fakeDoc('wv_EXT_121826_A3.indd', 'A3', []);
+  fake.app = fakeApp([doc], doc, []);
+  const summary = [];
+  await id.placeStoryAsset({ allPageItems: [head] }, null,
+    { id: 'kXF', frameKey: 'story-1', headline: 'October revenue falls short' }, {}, { folio: 'A3', diag: summary });
+  assert.deepEqual(summary, []);
 });
 
 // ── The panel's messages ──────────────────────────────────────────────

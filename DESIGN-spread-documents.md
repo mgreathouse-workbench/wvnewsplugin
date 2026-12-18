@@ -611,9 +611,35 @@ edition (step 4):
      JUMPTEST, A10"; the text on the two pages put together was the whole story, nothing lost
      or repeated. The panel said "now jumps A3 → A10". Build's automatic jump uses the same
      fit and is covered by tests, but was not run in InDesign.
-   - **Not yet seen in InDesign:** a lapsed lock taken back (it needs a lock left to run out
-     for 90 minutes). It is covered by tests.
-   - Tests: 238 pass.
+   - **Rehearsal, EXT Dec 18 on staging (0.4.1):** news on A3 and jumplanding on a jump page,
+     then Rebuild All Pages, twice; 24 pages checked in each time. Build's automatic jump
+     worked: both long A3 stories were cut at a sentence and ended in a styled, visible "See
+     DATA CENTER, A12" / "See OCTOBER REVENUE, A12", and 4,273 and 3,660 characters went to
+     the jump page under "Continued from Page A3". It also showed five things, four now fixed:
+     - The jump page's continuations could not be seen, and nothing said so. On A12 the plan
+       put a full-page ad whose text wrap pushed every line out of the wells; on A11 (no ads)
+       both ran past their wells by 228 and 1,178 characters while two wells stayed empty.
+       Build logged "filled 2 continuations" both times. The build summary now says JUMP
+       HIDDEN, JUMP OVERSET (with the count) or JUMP NOT PLACED (more jumps than wells), and
+       on the source page JUMP LINE HIDDEN when its "See …" line cannot be made to show.
+     - Continuations were headed only "Continued from Page A3", so two jumps from one page
+       read alike. Build now heads each as Drop Jump does: the slug the source line names
+       (JC1 Continued Keyword), then "(Continued from Page A3)" (JC2 Continued), in
+       `jumpheadlineN` grown to fit both lines, or at the top of the well without one.
+     - Rebuild on one page lost the jump. Built alone, A3 had no jump page in its run, so
+       its stories were cut off with no "See …" line; A11 alone came out empty. Neither was
+       said. A one-page Rebuild now hands Build the whole edition and builds only that page
+       (`only`), so A3 keeps "See DATA CENTER, A11" and its summary says JUMP NOT UPDATED (the
+       rest is on A11, which was not rebuilt). The jump page alone says JUMP PAGE REBUILT ON
+       ITS OWN; it is warned, not refused, and its earlier versions keep what it had.
+     - Headlines longer than the news snippet's one-line headline frame lost their last
+       words with no word of it (both on A3). The summary now says HEADLINE CUT OFF.
+     - Not fixed, minor: a story with no frame to land in (B1's sports snippet) still counts
+       as placed in the log.
+   - **Not yet seen in InDesign:** the warnings and the slug header above, from a build
+     with the fixes; and a lapsed lock taken back (A11 was left checked out with InDesign
+     quit at 13:47 for that). Both are covered by tests.
+   - Tests: 250 pass.
 8. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
    and auto check-in for spreads (decision 8).
 
