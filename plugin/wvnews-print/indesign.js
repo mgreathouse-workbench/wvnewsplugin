@@ -457,8 +457,17 @@ function ensureHeaderStyle(id, doc, slug) {
 // Sync: mark `para` with the category style and anchor a header banner inline
 // into it from a prefetched temp file. Reliable pre-sized-frame pattern; forces
 // POINTS (geometricBounds read in the doc's ruler units).
+// Whether `text` is set in a frame. InDesign refuses to anchor a frame at an
+// insertion point in overset text ("Invalid object for this request"), so
+// banners and photos go in only where the text has a frame (2026-12-18).
+function isSetInFrame(text) {
+  try { return text.parentTextFrames.length > 0; } catch (e) { return false; }
+}
+
+// Returns whether the banner was placed. A paragraph in overset text keeps
+// its header style, so Update Section Headers places the banner once it fits.
 function _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt) {
-  if (!para || !para.isValid || !tempPath) return;
+  if (!para || !para.isValid || !tempPath) return false;
   const hPt = widthPt * HEADER_ASPECT;
   const vp = doc.viewPreferences;
   const sH = vp.horizontalMeasurementUnits, sV = vp.verticalMeasurementUnits;
@@ -467,6 +476,7 @@ function _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt) {
   try {
     try { const st = ensureHeaderStyle(id, doc, slug); if (st) para.appliedParagraphStyle = st; } catch (e) {}
     const ip = para.insertionPoints.item(0);
+    if (!isSetInFrame(ip)) return false;
     const rect = ip.rectangles.add({ geometricBounds: [0, 0, hPt, widthPt] });
     try { rect.label = 'wvnhdr-start:' + slug; } catch (e) {}
     try { rect.strokeWeight = 0; } catch (e) {}
@@ -474,6 +484,7 @@ function _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt) {
     rect.place(tempPath);
     try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
     try { para.leading = hPt; para.spaceBefore = 2; para.spaceAfter = 1; } catch (e) {}
+    return true;
   } finally {
     vp.horizontalMeasurementUnits = sH;
     vp.verticalMeasurementUnits = sV;
@@ -481,18 +492,20 @@ function _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt) {
 }
 
 // STEP 1 — anchor a category header PDF inline into its placeholder paragraph,
-// replacing the text header. Non-fatal. Fetches then delegates to the sync
-// placer (which also stamps the marker paragraph style).
-async function placeClassifiedHeader(id, doc, frame, paraIdx, url, slug, widthPt) {
+// replacing the text header. Non-fatal. Synchronous: the PDF was downloaded
+// before the doScript (prefetchMarketplace). Awaiting the download in here
+// left every banner unplaced, "Invalid object for this request", with an
+// empty inline frame in its place (staging, 2026-12-18).
+function placeClassifiedHeader(id, doc, frame, paraIdx, tempPath, slug, widthPt) {
   try {
+    if (!tempPath) return false;
     const story = frame.parentStory;
     const para = story.paragraphs.item(paraIdx);
-    if (!para || !para.isValid) return;
-    const buf = await fetchBinary(url);
-    const tempPath = await writeTemp(`hdr-${slug}.pdf`, buf);
-    _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt);
+    if (!para || !para.isValid) return false;
+    return _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt);
   } catch (e) {
     console.warn('[wvnews-print] classified header place failed:', e?.message || e);
+    return false;
   }
 }
 
@@ -572,8 +585,7 @@ function _syncColumnHeaders(id, doc, frame, headerUrls) {
       if (off >= 0 && haveBanner[off]) continue;       // banner already present
       const tempPath = _sectionHeaderCache[h.slug];
       if (!tempPath) continue;
-      _placeHeaderBannerSync(id, doc, h.para, tempPath, h.slug, widthPt);
-      placed++;
+      if (_placeHeaderBannerSync(id, doc, h.para, tempPath, h.slug, widthPt)) placed++;
     }
 
     // 2. Re-derive boundaries from the (now-complete) header paragraphs.
@@ -648,6 +660,43 @@ async function prefetchSectionHeaders(headerUrls, slugs) {
       _sectionHeaderCache[slug] = await writeTemp(`hdrcol-${slug}.pdf`, buf);
     } catch (e) { console.warn('[wvnews-print] prefetch header failed:', slug, e?.message || e); }
   }
+  return { ..._sectionHeaderCache };
+}
+
+// Everything a marketplace block needs from the network, downloaded before
+// its doScript so that the doScript awaits nothing (see placeMarketplaceBlock).
+//   banners  { [slug]: tempPath } for the banners this block shows. A banner
+//            that will not download is left out, and its category falls back
+//            to the text header a category without art has always had.
+//   photos   { [url]: tempPath } for paid listing photos and obit portraits.
+//            A photo that will not download is left out; its listing still
+//            places as text.
+async function prefetchMarketplace(kind, items, headerUrls) {
+  let slugs = [];
+  let anchors = [];
+  if (kind === 'legals') {
+    const slug = headerUrls ? headerSlugFor('Legals', headerUrls) : null;
+    if (slug) slugs = [slug];
+  } else if (kind === 'classifieds') {
+    const built = buildClassifiedBlocks(items, (cat) => (headerUrls ? headerSlugFor(cat, headerUrls) : null));
+    slugs = [...new Set(built.headerAnchors.map((a) => a.slug))];
+    anchors = built.photoAnchors;
+  } else {
+    anchors = buildObitBlocks(items).photoAnchors;
+  }
+  const banners = slugs.length ? await prefetchSectionHeaders(headerUrls, slugs) : {};
+  if (!slugs.length) _sectionHeaderCache = {};
+  const photos = {};
+  let n = 0;
+  for (const anchor of anchors) {
+    if (photos[anchor.url]) continue;
+    try {
+      const buf = await fetchBinary(anchor.url);
+      const ext = (anchor.url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
+      photos[anchor.url] = await writeTemp(`liner-photo-${n++}.${ext}`, buf);
+    } catch (e) { console.warn('[wvnews-print] liner photo download failed:', e?.message || e); }
+  }
+  return { banners, photos };
 }
 
 // Public: re-sync classified column headers to the CURRENT column layout.
@@ -679,7 +728,7 @@ async function updateSectionHeaders(headerUrls) {
 
 // Build obits as styled blocks that flow in ONE threaded column, with an
 // empty "photo paragraph" at the top of each obit so a portrait can be
-// anchored inline there (see placeObitPhoto). Because applyRichTextToFrame
+// anchored inline there (see placeLinerPhoto). Because applyRichTextToFrame
 // emits exactly one paragraph per block, the block index equals the final
 // paragraph index — so we record photoAnchors by block index.
 function buildObitBlocks(items) {
@@ -723,15 +772,17 @@ function buildObitBlocks(items) {
 // the generated spec), one code path. The platform predicts the section's
 // depth from that same constant, so two placement paths would mean two
 // numbers and a section that does not fit.
-async function placeLinerPhoto(id, doc, frame, anchor) {
+//
+// Synchronous, like placeClassifiedHeader: `tempPath` was downloaded before
+// the doScript (prefetchMarketplace).
+function placeLinerPhoto(id, doc, frame, anchor, tempPath) {
   try {
+    if (!tempPath) return false;
     const story = frame.parentStory;
     const para = story.paragraphs.item(anchor.paraIdx);
-    if (!para || !para.isValid) return;
+    if (!para || !para.isValid) return false;
     const ip = para.insertionPoints.item(0);
-    const buf = await fetchBinary(anchor.url);
-    const ext = (anchor.url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
-    const tempPath = await writeTemp(`liner-photo-${anchor.paraIdx}.${ext}`, buf);
+    if (!isSetInFrame(ip)) return false;
     // Pre-size the inline frame, THEN place — same reliable pattern as the
     // classified headers (placing at native size + resizing oversets narrow
     // columns). A hair under the column width so it fits the line. Force
@@ -750,6 +801,7 @@ async function placeLinerPhoto(id, doc, frame, anchor) {
       try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
       // Make the line tall enough for the portrait + a little room below.
       try { para.leading = hPt + 4; para.spaceAfter = 5; } catch (e) {}
+      return true;
     } finally {
       vp.horizontalMeasurementUnits = sH;
       vp.verticalMeasurementUnits = sV;
@@ -758,11 +810,37 @@ async function placeLinerPhoto(id, doc, frame, anchor) {
     // A photo that will not place must not take the block down with it: the
     // listing's text is what the customer is owed first.
     console.warn('[wvnews-print] liner photo placement failed:', e?.message || e);
+    return false;
   }
 }
 
-// Kept under the old name — the obits path calls it.
-const placeObitPhoto = placeLinerPhoto;
+// Anchor a block's banners and photos, after the block is threaded: each
+// goes in at an insertion point that must be set in a frame (isSetInFrame).
+// Bottom-up in one pass, so that each one only pushes down text that is
+// already done, and every anchor still to come stays where the threading put
+// it. Returns how many were not placed.
+function anchorInlines(id, doc, frame, { banners = [], photos = [] }, files, bannerWidthPt) {
+  const all = [
+    ...banners.map((a) => ({ ...a, banner: true })),
+    ...photos,
+  ].sort((a, b) => b.paraIdx - a.paraIdx);
+  let missed = 0;
+  for (const a of all) {
+    const ok = a.banner
+      ? placeClassifiedHeader(id, doc, frame, a.paraIdx, files.banners[a.slug], a.slug, bannerWidthPt)
+      : placeLinerPhoto(id, doc, frame, a, files.photos[a.url]);
+    if (!ok) missed++;
+  }
+  if (missed) console.warn(`[wvnews-print] ${missed} banner(s) or photo(s) not placed: no art, or their text does not fit the frames.`);
+  return missed;
+}
+
+// The last frame of the thread `frame` starts.
+function lastFrameOf(frame) {
+  const frames = frame.parentStory.textContainers;
+  return frames[frames.length - 1] || frame;
+}
+
 
 // Place a marketplace block (classifieds / legals / obits) into the
 // SELECTED text frame. Classifieds get one text header per category;
@@ -952,9 +1030,14 @@ function applyBlockFormat(id, frame, fmt) {
 async function placeMarketplaceBlock(kind, items, styleMap, headerUrls = null) {
   const id = host();
   if (!Array.isArray(items) || !items.length) throw new Error('Nothing available to place.');
+  // Every banner and photo is downloaded first, and the doScript below awaits
+  // nothing. Awaiting downloads inside it left every banner unplaced (staging,
+  // 2026-12-18); see updateSectionHeaders, which has always worked this way.
+  const pre = await prefetchMarketplace(kind, items, headerUrls);
+  const banners = pre.banners;
   return await new Promise((resolve, reject) => {
     id.app.doScript(
-      async () => {
+      () => {
         try {
           const doc = activeDocument();
           const win = doc.layoutWindows.length ? doc.layoutWindows[0] : null;
@@ -979,7 +1062,7 @@ async function placeMarketplaceBlock(kind, items, styleMap, headerUrls = null) {
             // multi-column notices on the page, that block holds just the
             // banner, so the section still gets its header. No art → no banner,
             // as before.
-            const bannerSlug = headerUrls ? headerSlugFor('Legals', headerUrls) : null;
+            const bannerSlug = headerSlugFor('Legals', banners);
 
             // Lay the blocks out left-to-right, computed in points.
             const vp = doc.viewPreferences;
@@ -1031,7 +1114,7 @@ async function placeMarketplaceBlock(kind, items, styleMap, headerUrls = null) {
               // Same placer as a classified category banner: a hair under the
               // column width (a full-width inline object oversets the line).
               if (p.banner) {
-                await placeClassifiedHeader(id, doc, p.frame, 0, headerUrls[p.banner], p.banner, CONTENT_BLOCK.widthIn * 72 - 1);
+                placeClassifiedHeader(id, doc, p.frame, 0, banners[p.banner], p.banner, CONTENT_BLOCK.widthIn * 72 - 1);
               }
               // Per-frame styling for multi-column notices, re-applied to any
               // continuation frames so the border/wrap carries across the thread.
@@ -1055,9 +1138,9 @@ async function placeMarketplaceBlock(kind, items, styleMap, headerUrls = null) {
           // ── Classifieds / obits: a single 1-column block ─────────
           const frame = createContentBlockFrame(id, doc, page, CONTENT_BLOCK.widthIn);
           if (kind === 'classifieds') {
-            // A category gets a header graphic only if art is available for it:
+            // A category gets a header graphic only if its art downloaded:
             // its own banner, or (an old category name) the banner drawn for it.
-            const resolveHeaderSlug = (cat) => (headerUrls ? headerSlugFor(cat, headerUrls) : null);
+            const resolveHeaderSlug = (cat) => headerSlugFor(cat, banners);
             const { blocks, headerIdx, headerAnchors, photoAnchors, paraCat } = buildClassifiedBlocks(items, resolveHeaderSlug);
             if (!blocks.length) throw new Error('Nothing to place.');
             applyRichTextToFrame(id, frame, blocks, fmt);
@@ -1072,27 +1155,22 @@ async function placeMarketplaceBlock(kind, items, styleMap, headerUrls = null) {
                 }
               }
             } catch (e) { console.warn('[wvnews-print] classified header styling skipped:', e?.message || e); }
-            // STEP 1: anchor each category's header graphic into its placeholder
-            // (reverse order so paragraph indexes stay valid as inline objects
-            // shift the text). The banner PDFs are exactly one column wide, so
-            // size a hair NARROWER — an inline object equal to the line width
-            // oversets and spins fitOrThread into empty columns.
-            const hdrWidthPt = CONTENT_BLOCK.widthIn * 72 - 1;
-            for (let a = headerAnchors.length - 1; a >= 0; a--) {
-              const { paraIdx, slug } = headerAnchors[a];
-              await placeClassifiedHeader(id, doc, frame, paraIdx, headerUrls[slug], slug, hdrWidthPt);
-            }
-            // Paid listing photos, after the banners and in the same reverse
-            // order and for the same reason: anchoring an inline object
-            // reflows the text below it, so placing bottom-up keeps every
-            // remaining paragraph index valid.
+            // STEP 1: thread the block, so every paragraph is set in a frame,
+            // then anchor each category's header graphic into its placeholder
+            // and each paid photo above its listing (anchorInlines). A banner
+            // anchored before threading sat in overset text past the first
+            // column and failed (2026-12-18). The banner PDFs are exactly one
+            // column wide, so size a hair NARROWER — an inline object equal to
+            // the line width oversets and spins fitOrThread into empty columns.
             //
-            // The feed sends a url only for a listing billed for a photo with
-            // a file attached, so the presence of an anchor IS the decision —
-            // see the marketplace route's classifieds branch.
-            for (let a = photoAnchors.length - 1; a >= 0; a--) {
-              await placeLinerPhoto(id, doc, frame, photoAnchors[a]);
-            }
+            // The feed sends a photo url only for a listing billed for a photo
+            // with a file attached, so the presence of an anchor IS the
+            // decision — see the marketplace route's classifieds branch.
+            fitOrThread(id, doc, page, frame, CONTENT_BLOCK.widthIn, null);
+            anchorInlines(id, doc, frame, { banners: headerAnchors, photos: photoAnchors }, pre, CONTENT_BLOCK.widthIn * 72 - 1);
+            // The banners and photos made the text longer: thread on from the
+            // last frame.
+            fitOrThread(id, doc, page, lastFrameOf(frame), CONTENT_BLOCK.widthIn, null);
             // Record stable category boundaries so "Update Section Headers"
             // can re-sync column banners after the artist reshapes columns.
             if (headerUrls) {
@@ -1102,12 +1180,11 @@ async function placeMarketplaceBlock(kind, items, styleMap, headerUrls = null) {
               ];
               recordCategoryBoundaries(frame, catHeads);
             }
-            fitOrThread(id, doc, page, frame, CONTENT_BLOCK.widthIn, null);
             // STEP 2: repeat the current category's header atop every column
-            // (same engine the "Update Section Headers" button re-runs).
+            // (same engine the "Update Section Headers" button re-runs), from
+            // the banners prefetchMarketplace downloaded.
             if (headerUrls) {
               try {
-                await prefetchSectionHeaders(headerUrls, Object.keys(headerUrls));
                 _syncColumnHeaders(id, doc, frame, headerUrls);
               } catch (e) { console.warn('[wvnews-print] column header repeat skipped:', e?.message || e); }
             }
@@ -1119,12 +1196,12 @@ async function placeMarketplaceBlock(kind, items, styleMap, headerUrls = null) {
           const { blocks, photoAnchors } = buildObitBlocks(items);
           if (!blocks.length) throw new Error('Nothing to place.');
           applyRichTextToFrame(id, frame, blocks, fmt);
-          // Anchor portraits LAST→FIRST so inserting each inline object
-          // doesn't shift the paragraph indices of anchors not yet placed.
-          for (let a = photoAnchors.length - 1; a >= 0; a--) {
-            await placeObitPhoto(id, doc, frame, photoAnchors[a]);
-          }
+          // Thread first, then the portraits, then thread on: as for the
+          // classifieds' banners, a portrait can only be anchored in text
+          // that is set in a frame.
           fitOrThread(id, doc, page, frame, CONTENT_BLOCK.widthIn, null);
+          anchorInlines(id, doc, frame, { photos: photoAnchors }, pre, 0);
+          fitOrThread(id, doc, page, lastFrameOf(frame), CONTENT_BLOCK.widthIn, null);
           resolve({ placed: items.length, frame: frame.label || frame.name || '' });
         } catch (e) { reject(e); }
       },
@@ -2095,39 +2172,31 @@ async function threadAndJump(slug, styleMap) {
 //              placements in closed docs can't be verified)
 //   assetIds — IDs found via `insertLabel('wvnews-asset-id', …)` on
 //              any pageItem in any open doc
-async function verifyPlacedAssets() {
+//
+// Synchronous, and NOT in a doScript. It only reads, so it needs no undo
+// step, and the Budget tab runs it every few seconds. Run in a doScript on
+// that timer, with the next call into InDesign made while the doScript was
+// still in flight, it hung InDesign at 100% CPU with the panel deaf to clicks
+// (staging, 2026-12-18), which looks like the earlier "plugin is frozen".
+function verifyPlacedAssets() {
   const id = host();
-  return await new Promise((resolve, reject) => {
-    id.app.doScript(
-      async () => {
+  const found = new Set();
+  const docNames = [];
+  for (let d = 0; d < id.app.documents.length; d++) {
+    const doc = id.app.documents.item(d);
+    docNames.push(doc.name);
+    for (let p = 0; p < doc.pages.length; p++) {
+      const page = doc.pages.item(p);
+      const items = page.allPageItems;
+      for (let i = 0; i < items.length; i++) {
         try {
-          const found = new Set();
-          const docNames = [];
-          for (let d = 0; d < id.app.documents.length; d++) {
-            const doc = id.app.documents.item(d);
-            docNames.push(doc.name);
-            for (let p = 0; p < doc.pages.length; p++) {
-              const page = doc.pages.item(p);
-              const items = page.allPageItems;
-              for (let i = 0; i < items.length; i++) {
-                try {
-                  const v = items[i].extractLabel('wvnews-asset-id');
-                  if (v) found.add(String(v));
-                } catch { /* not a labelable item */ }
-              }
-            }
-          }
-          resolve({ docNames, assetIds: Array.from(found) });
-        } catch (e) {
-          console.error('[wvnews-print] verifyPlacedAssets error:', e);
-          reject(e);
-        }
-      },
-      id.ScriptLanguage.UXPSCRIPT, undefined,
-      id.UndoModes.FAST_ENTIRE_SCRIPT,
-      `WVNews Print: verify placements`,
-    );
-  });
+          const v = items[i].extractLabel('wvnews-asset-id');
+          if (v) found.add(String(v));
+        } catch { /* not a labelable item */ }
+      }
+    }
+  }
+  return { docNames, assetIds: Array.from(found) };
 }
 
 function applyStyleToLastParagraph(story, styleName) {
@@ -5657,4 +5726,5 @@ module.exports = {
   uiBrightness, groupStoryBlock, frameToJumpFrom,
   liveAreaOrigin, adSlotBounds,
   placeClassifiedSection, setFeaturedBorder,
+  anchorInlines, // for its tests
 };
