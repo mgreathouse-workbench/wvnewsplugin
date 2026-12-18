@@ -30,7 +30,7 @@ const { adKey, splitAdKey, adFrameLabel, parseAdFrameLabel } = require('./ad-pie
 const { headerSlugFor, orderCategories } = require('./classified-categories.js');
 // Michael 2026-12-17: the master a page gets, by the most specific match.
 const { OPENER_MASTER_NAME, INSIDE_MASTER_NAME, chooseMaster } = require('./master-pick.js');
-const { spreadFiles } = require('./spread-files.js');
+const { spreadFiles, nearestFolio, FOLIO_KEY, PB_KEY, SPREAD_KEY } = require('./spread-files.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
 // to the Exponent Telegram broadsheet; this names that assumption so it can
@@ -108,11 +108,6 @@ function activeDocument() {
   return app.activeDocument;
 }
 
-function activeSpread() {
-  const doc = activeDocument();
-  return doc.layoutWindows.length ? doc.layoutWindows[0].activeSpread : doc.spreads.item(0);
-}
-
 function activePageLabel() {
   const doc = activeDocument();
   try {
@@ -122,19 +117,159 @@ function activePageLabel() {
   return null;
 }
 
-// The newspaper folio of the open page ("A6"). Build Pages writes it on the
-// document (stampFolio); InDesign's page name ("6") is not one, and a colour
+// ── The page an action is about ──────────────────────────────────────
+//
+// DESIGN-spread-documents.md §6.1 and §6.3. A page file holds one page. A
+// spread, or a whole edition opened as one document (spread-files.js), holds
+// several, so "the page" is the one being worked on: the page of the
+// selection when something on a page is selected, otherwise the page in view.
+//
+// Its folio ("A6") is the page's own label in a run document. In a page file
+// it is the document's `wvnews-folio` label (Build Pages writes it), else
+// InDesign's page name. The page name ("6") is not a folio, and a colour
 // check or a placement record keyed by it names the wrong page.
-function activeDocFolio() {
-  try {
-    const v = activeDocument().extractLabel('wvnews-folio');
-    if (v) return String(v);
-  } catch { /* not a built page */ }
-  try { return activePageLabel(); } catch { return null; }
+//
+// → { doc, page, folio, run, fileName, item }
+//   run      the run document's record ({ editionId, key, kind, folios, … }),
+//            or null in a page file.
+//   fileName the page's own file, for placement records. In a run document
+//            that is the page file it goes back to, not the run's.
+//   item     the selected item, or null.
+//
+// pageContextOf(doc, item) is the same for a given document and item (or
+// page). dev/check-spread-files.idjs works that way on a copy opened without
+// a window, where InDesign has no selection.
+
+function asList(c) {
+  if (!c) return [];
+  if (Array.isArray(c)) return c;
+  const out = [];
+  try { for (let i = 0; i < c.length; i++) out.push(c.item ? c.item(i) : c[i]); } catch { /* gone */ }
+  return out;
 }
 
-function frameOnSpread(spread, name) {
-  const items = spread.allPageItems || [];
+// The record a run document carries, or null for any other document.
+function runOf(doc) {
+  try {
+    const v = doc.extractLabel(SPREAD_KEY);
+    if (!v) return null;
+    const run = JSON.parse(v);
+    return run && Array.isArray(run.folios) && run.folios.length > 1 ? run : null;
+  } catch { return null; }
+}
+
+// The page an item sits on, for a frame, a graphic or a text selection, or
+// the page itself. null on the pasteboard.
+function pageOfItem(it) {
+  if (!it) return null;
+  if (classOf(it) === 'Page') return it;
+  try { if (it.parentPage) return it.parentPage; } catch { /* text has none */ }
+  try {
+    const f = it.parentTextFrames && it.parentTextFrames[0];
+    if (f && f.parentPage) return f.parentPage;
+  } catch { /* not text */ }
+  try { if (it.parent && it.parent.parentPage) return it.parent.parentPage; } catch { /* none */ }
+  return null;
+}
+
+function viewedPage(doc) {
+  try {
+    const win = doc.layoutWindows.length ? doc.layoutWindows[0] : null;
+    if (win && win.activePage) return win.activePage;
+  } catch { /* no window */ }
+  return doc.pages.item(0);
+}
+
+function folioOn(doc, page, run = runOf(doc)) {
+  if (run) {
+    try { const f = page.extractLabel(FOLIO_KEY); if (f) return String(f); } catch { /* unlabelled */ }
+    try { const f = run.folios[page.documentOffset]; if (f) return String(f); } catch { /* not a page */ }
+    return '';
+  }
+  try { const v = doc.extractLabel('wvnews-folio'); if (v) return String(v); } catch { /* not built */ }
+  try { return String(page.name || ''); } catch { return ''; }
+}
+
+function contextFor(doc, page, item = null) {
+  const run = runOf(doc);
+  const folio = folioOn(doc, page, run);
+  let fileName = '';
+  try { fileName = String(doc.name || ''); } catch { /* unsaved */ }
+  if (run && run.editionId && folio) fileName = cloudPageTempName(run.editionId, folio);
+  return { doc, page, folio, run, fileName, item };
+}
+
+function pageContextOf(doc, item = null) {
+  return contextFor(doc, pageOfItem(item) || viewedPage(doc), item);
+}
+
+function pageContext() {
+  const doc = activeDocument();
+  let item = null;
+  try {
+    const sel = host().app.selection;
+    if (sel && sel.length) item = sel[0];
+  } catch { /* nothing selected, or no window */ }
+  return pageContextOf(doc, item);
+}
+
+// The folio of the page being worked on ("A6"), or null with no document.
+function activeDocFolio() {
+  try { return pageContext().folio || null; } catch { return null; }
+}
+
+// The page file a placement on the page being worked on belongs to.
+function activePageFileName() {
+  try { return pageContext().fileName || ''; } catch { return ''; }
+}
+
+// Which page of its spread a pasteboard item belongs to in a run document:
+// the page it came from (spread-files.js tags them), else the nearest.
+function pasteboardFolio(it, pages) {
+  try {
+    const tag = String(it.extractLabel(PB_KEY) || '');
+    const folio = tag.split('|')[0];
+    if (folio && pages.some((p) => p.folio === folio)) return folio;
+  } catch { /* untagged */ }
+  try {
+    const gb = it.geometricBounds;
+    return nearestFolio(pages, gb[1], gb[3]);
+  } catch { return null; }
+}
+
+// The items an action on one page may touch: the page's own, and the
+// pasteboard's. In a page file that is its whole spread, as it always was.
+// In a run document the facing page's items are left out, and so are the
+// pasteboard items that go with it. Each item once, the page's first.
+function itemsOnPage(pc) {
+  const out = [];
+  const seen = new Set();
+  const add = (it) => {
+    let k = null;
+    try { k = it.id; } catch { /* no id */ }
+    if (k != null) { if (seen.has(k)) return; seen.add(k); }
+    out.push(it);
+  };
+  for (const it of asList(pc.page.allPageItems)) add(it);
+  let spread = null;
+  try { spread = pc.page.parent; } catch { /* none */ }
+  if (!spread) return out;
+  if (!pc.run) {
+    for (const it of asList(spread.allPageItems)) add(it);
+    return out;
+  }
+  const pages = asList(spread.pages).map((p) => ({ folio: folioOn(pc.doc, p, pc.run), left: p.bounds[1], right: p.bounds[3] }));
+  for (const top of asList(spread.pageItems)) {
+    if (pageOfItem(top)) continue;            // on a page: that page's own list has it
+    if (pasteboardFolio(top, pages) !== pc.folio) continue;
+    add(top);
+    for (const it of asList(top.allPageItems)) add(it);
+  }
+  return out;
+}
+
+// The first item labelled `name`, else the first named it.
+function frameNamed(items, name) {
   for (const it of items) {
     try { if (it.label && it.label === name) return it; } catch {}
   }
@@ -142,6 +277,15 @@ function frameOnSpread(spread, name) {
     try { if (it.name && it.name === name) return it; } catch {}
   }
   return null;
+}
+
+// Paginate places at ruler coordinates, which land on the wrong page of a
+// spread (DESIGN-spread-documents.md decision 10, §6.4).
+function refuseInRun(doc, what) {
+  const run = runOf(doc);
+  if (!run) return;
+  const label = `${run.folios[0]}–${run.folios[run.folios.length - 1]}`;
+  throw new Error(`${what} is not available in a spread yet. Check in ${label}, then open the page on its own.`);
 }
 
 async function placeTemplate(template, story, styleMap) {
@@ -152,15 +296,14 @@ async function placeTemplate(template, story, styleMap) {
         try {
           const buf = await fetchBinary(template.snippetUrl);
           const tempPath = await writeTemp(`${template.id}.idms`, buf);
-          const doc = activeDocument();
-          const win = doc.layoutWindows[0];
-          const page = win ? win.activePage : doc.pages.item(0);
+          const pc = pageContext();
+          const { doc, page } = pc;
           const placed = doc.place(tempPath, true, { destination: page });
           const root = Array.isArray(placed) ? placed[0] : placed;
-          const spread = page.parent;
+          const items = itemsOnPage(pc);
           const bound = [];
           for (const row of template.frameSchema || []) {
-            const frame = frameOnSpread(spread, row.frame);
+            const frame = frameNamed(items, row.frame);
             if (!frame) continue;
             const value = valueForBind(story, row.bind);
             if (value == null) continue;
@@ -168,7 +311,7 @@ async function placeTemplate(template, story, styleMap) {
             bound.push(row.frame);
           }
           resolve({
-            documentName: doc.name, page: page.name,
+            documentName: pc.fileName, page: pc.folio,
             framesBound: bound, rootId: root && root.id ? root.id : null,
           });
         } catch (e) { reject(e); }
@@ -192,12 +335,11 @@ async function flowFullStoryIntoLabelledFrames(story, styleMap) {
     id.app.doScript(
       async () => {
         try {
-          const doc = activeDocument();
-          const win = doc.layoutWindows[0];
-          const page = win ? win.activePage : doc.pages.item(0);
-          const spread = page.parent;
-          const items = spread.allPageItems || [];
-          console.log('[wvnews-print] page items on spread:', items.length);
+          // In a spread, only the page being worked on: the facing page's
+          // labelled frames are another story's (§6.3).
+          const pc = pageContext();
+          const items = itemsOnPage(pc);
+          console.log('[wvnews-print] page items:', items.length);
 
           // Known frame-name → story binding map (matches the README).
           // `storyFrame` is the Blox-style combined flow: headline +
@@ -243,8 +385,8 @@ async function flowFullStoryIntoLabelledFrames(story, styleMap) {
           }
 
           resolve({
-            documentName: doc.name,
-            page: page.name,
+            documentName: pc.fileName,
+            page: pc.folio,
             framesBound: bound,
             missing,
           });
@@ -277,11 +419,10 @@ async function flowIntoSelectedFrame(story, styleMap, kind = 'body') {
           console.log('[wvnews-print] value length:', val ? val.length : 0);
           await flowIntoFrame(frame, kind, val, null, styleMap, story);
           console.log('[wvnews-print] flowIntoFrame returned');
-          const doc = activeDocument();
-          const win = doc.layoutWindows[0];
+          const pc = pageContext();
           resolve({
-            documentName: doc.name,
-            page: win ? win.activePage.name : '',
+            documentName: pc.fileName,
+            page: pc.folio,
             framesBound: [frame.label || frame.name || ''],
           });
         } catch (e) { reject(e); }
@@ -358,6 +499,7 @@ function buildLegalBlocks(items, { banner = false } = {}) {
 //   headerIdx     — paragraph indexes of TEXT headers (no art) for styling
 //   headerAnchors — [{ paraIdx, slug }] placeholder paragraphs to fill w/ art
 //   paraCat       — paraCat[i] = category name for paragraph i (for column repeat)
+//   adPara        — [{ idx, headline, look }] listings with paid add-ons
 // resolveHeaderSlug(category) returns a slug when art is available, else null.
 function buildClassifiedBlocks(items, resolveHeaderSlug) {
   const blocks = [];
@@ -368,6 +510,8 @@ function buildClassifiedBlocks(items, resolveHeaderSlug) {
   // insertion point does not exist until the paragraph does, so the photo is
   // placed after the text has flowed.
   const photoAnchors = []; // { paraIdx, url }
+  // Listings with paid add-ons, for applyClassifiedAddOns: { idx, headline, look }.
+  const adPara = [];
   const paraCat = [];
   const byCat = new Map();
   for (const it of items) {
@@ -418,10 +562,12 @@ function buildClassifiedBlocks(items, resolveHeaderSlug) {
         photoAnchors.push({ paraIdx: blocks.length, url: photoUrl });
         push({ align: 'center', runs: [{ text: '' }] }, cat);
       }
+      const look = classifiedPresentation(it);
+      if (look.headlineBold || look.frameWeightPt) adPara.push({ idx: blocks.length, headline: head, look });
       push({ align: 'left', runs }, cat);
     }
   }
-  return { blocks, headerIdx, headerAnchors, photoAnchors, paraCat };
+  return { blocks, headerIdx, headerAnchors, photoAnchors, paraCat, adPara };
 }
 
 // Size an inline header graphic's anchored frame to the column width,
@@ -888,15 +1034,22 @@ const MAX_BLOCK_HEIGHT_IN = 20.35;
 // the right and THREAD the text through them so the content flows onward.
 // `decorate` (optional) re-applies per-frame styling (border / inset / text
 // wrap) to each continuation frame so the look carries across the thread.
+//
+// In a spread a continuation never lands on the facing page: a story
+// threaded across the gutter cannot be checked in (decision 5). It stops at
+// the last frame that clears the other pages and leaves the rest overset.
+// → { overset }: true when it stopped there.
 function fitOrThread(id, doc, page, frame, widthIn, decorate, growLeft) {
   const vp = doc.viewPreferences;
   const sH = vp.horizontalMeasurementUnits, sV = vp.verticalMeasurementUnits;
   vp.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
   vp.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
+  let overset = false;
   try {
     const maxPt = MAX_BLOCK_HEIGHT_IN * 72;
     const widthPt = widthIn * 72;
     const GAP = 9;
+    const others = runOf(doc) ? otherPagesAcross(page) : [];
     let current = frame;
     let nextLeft = null;
     let guard = 0;
@@ -915,6 +1068,7 @@ function fitOrThread(id, doc, page, frame, widthIn, decorate, growLeft) {
         break;
       }
       // Overflows → continuation frame (threaded).
+      if (landsOn(others, nextLeft, nextLeft + widthPt)) { overset = true; break; }
       const top = gb[0];
       const cont = page.textFrames.add({ geometricBounds: [top, nextLeft, top + maxPt, nextLeft + widthPt] });
       nextLeft = growLeft ? (nextLeft - GAP - widthPt) : (nextLeft + widthPt + GAP);
@@ -927,6 +1081,25 @@ function fitOrThread(id, doc, page, frame, widthIn, decorate, growLeft) {
     vp.horizontalMeasurementUnits = sH;
     vp.verticalMeasurementUnits = sV;
   }
+  return { overset };
+}
+
+// The other pages of `page`'s spread, as [left, right], in the units in force.
+function otherPagesAcross(page) {
+  let mine = null;
+  try { mine = page.id; } catch { /* none */ }
+  let spread = null;
+  try { spread = page.parent; } catch { return []; }
+  const out = [];
+  for (const p of asList(spread && spread.pages)) {
+    try { if (p.id !== mine) out.push([p.bounds[1], p.bounds[3]]); } catch { /* skip */ }
+  }
+  return out;
+}
+
+// Would a frame from `left` to `right` lie over any of `others`?
+function landsOn(others, left, right) {
+  return others.some(([l, r]) => right > l && left < r);
 }
 
 // Apply the block's base typography to a frame's whole story (font / size /
@@ -950,190 +1123,289 @@ function applyBlockFormat(id, frame, fmt) {
   } catch (e) { console.warn('[wvnews-print] applyBlockFormat skipped:', e?.message || e); }
 }
 
+// The frames of a run document's liner story are labelled this, which is how
+// check-in knows the one story it may cut at each page edge (decision 15).
+const LINER_FRAME_LABEL = 'classified-body';
+
+// The liner story in a run document: the story of the selected text frame,
+// threaded by the designer through the pages. It is refused here for what
+// check-in would refuse later: a frame off the pages, a frame labelled for
+// something else, two frames on one page of a whole edition (decision 16),
+// or, in a facing pair, a story across the gutter (only a whole edition's
+// liners are cut at check-in, decision 15).
+// → { story, frames, folios, oneColumn }
+function selectedLinerChain(pc) {
+  let it = pc.item;
+  if (it && classOf(it) !== 'TextFrame') {
+    try { it = (it.parentTextFrames && it.parentTextFrames[0]) || null; } catch { it = null; }
+  }
+  if (!it || classOf(it) !== 'TextFrame') {
+    throw new Error('Select the text frame the classifieds start in. In a spread or a whole-edition document they flow into that frame and every frame threaded after it.');
+  }
+  const story = it.parentStory;
+  const frames = asList(story.textContainers);
+  const folios = [];
+  const doubled = [];
+  let oneColumn = true;
+  for (const f of frames) {
+    const page = pageOfItem(f);
+    if (classOf(f) !== 'TextFrame' || !page) {
+      throw new Error('The selected story runs onto the pasteboard or along a path. Liners need text frames on the pages.');
+    }
+    const folio = folioOn(pc.doc, page, pc.run) || '?';
+    let label = '';
+    try { label = String(f.label || ''); } catch { /* none */ }
+    if (label && label !== LINER_FRAME_LABEL) {
+      throw new Error(`A frame of the selected story on ${folio} is labelled "${label}". The classifieds need a story of their own.`);
+    }
+    if (folios.includes(folio)) { if (!doubled.includes(folio)) doubled.push(folio); }
+    else folios.push(folio);
+    try { if (Number(f.textFramePreferences.textColumnCount) > 1) oneColumn = false; } catch { /* one */ }
+  }
+  // A record without a kind (none has been written that way) goes by size,
+  // as the panel's spreadOf() does.
+  const whole = pc.run && (pc.run.kind ? pc.run.kind === 'edition' : pc.run.folios.length > 2);
+  if (!whole && folios.length > 1) {
+    throw new Error(`The selected story runs from ${folios[0]} to ${folios[folios.length - 1]}. In a spread a story cannot cross the gutter and still be checked in: thread the classifieds within one page.`);
+  }
+  if (whole && doubled.length) {
+    throw new Error(`The selected story has two frames on ${doubled.join(', ')}. For now the liners take one frame per page, with columns inside it: join them into one frame, then place again.`);
+  }
+  return { story, frames, folios, oneColumn };
+}
+
+// How many listings run past the story's last frame: the non-empty
+// paragraphs that do not show. 0 when it fits.
+function oversetListings(story) {
+  try { if (!story.overflows) return 0; } catch { return 0; }
+  let shown = -1;
+  const frames = asList(story.textContainers);
+  for (let i = frames.length - 1; i >= 0 && shown < 0; i--) {
+    try { const ch = frames[i].characters; if (ch.length) shown = ch.item(-1).index; } catch { /* empty */ }
+  }
+  let n = 0;
+  try {
+    const paras = story.paragraphs;
+    for (let i = paras.length - 1; i >= 0; i--) {
+      const p = paras.item(i);
+      let start;
+      try { start = p.characters.item(0).index; } catch { continue; }
+      if (start <= shown) break;
+      if (String(p.contents || '').trim()) n++;
+    }
+  } catch { /* count what was read */ }
+  return n || 1;
+}
+
 async function placeMarketplaceBlock(kind, items, styleMap, headerUrls = null) {
   const id = host();
   if (!Array.isArray(items) || !items.length) throw new Error('Nothing available to place.');
   return await new Promise((resolve, reject) => {
     id.app.doScript(
       async () => {
-        try {
-          const doc = activeDocument();
-          const win = doc.layoutWindows.length ? doc.layoutWindows[0] : null;
-          const page = win ? win.activePage : doc.pages.item(0);
-          const fmt = {
-            font: CONTENT_BLOCK.font,
-            pointSize: CONTENT_BLOCK.pointSize,
-            leading: CONTENT_BLOCK.leading,
-            justification: id.Justification.LEFT_JUSTIFIED,
-          };
-
-          // ── Legals ───────────────────────────────────────────────
-          // 1-column legals all flow into ONE shared block. Every legal
-          // wider than 1 column gets its OWN block, sized to its column
-          // width, with a 0.0625" text wrap and an optional 1pt border.
-          if (kind === 'legals') {
-            const oneCol = items.filter(l => (Number(l.columnCount) || 1) <= 1);
-            const multi  = items.filter(l => (Number(l.columnCount) || 1) > 1);
-            // The LEGALS banner (section-headers/legals.pdf) heads the section:
-            // anchored at the top of the 1-column block, which the section
-            // starts with at the left margin. Michael 2026-11-18. With only
-            // multi-column notices on the page, that block holds just the
-            // banner, so the section still gets its header. No art → no banner,
-            // as before.
-            const bannerSlug = headerUrls ? headerSlugFor('Legals', headerUrls) : null;
-
-            // Lay the blocks out left-to-right, computed in points.
-            const vp = doc.viewPreferences;
-            const sH = vp.horizontalMeasurementUnits, sV = vp.verticalMeasurementUnits;
-            vp.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
-            vp.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
-            const plan = [];
-            try {
-              const b = page.bounds;
-              const mp = page.marginPreferences;
-              const mLeft = typeof mp.left === 'number' ? mp.left : 36;
-              const mRight = typeof mp.right === 'number' ? mp.right : 36;
-              const mBottom = typeof mp.bottom === 'number' ? mp.bottom : 36;
-              const top = b[0] + FOLIO_OFFSET_IN * 72; // below the folio
-              const colH = (b[2] - b[0]) - FOLIO_OFFSET_IN * 72 - mBottom;
-              const heightPt = colH > 72 ? colH : 288;
-              const GAP = 9;
-              // 1-column legals flow from the LEFT margin (and thread right).
-              let leftCursor = b[1] + mLeft;
-              const mkLeft = (wIn) => {
-                const wpt = wIn * 72;
-                const f = page.textFrames.add({ geometricBounds: [top, leftCursor, top + heightPt, leftCursor + wpt] });
-                leftCursor += wpt + GAP;
-                return f;
-              };
-              // Multi-column legals anchor to the RIGHT margin, stacking
-              // right-to-left, so they don't collide with the left-column flow.
-              let rightCursor = b[3] - mRight;
-              const mkRight = (wIn) => {
-                const wpt = wIn * 72;
-                const x = rightCursor - wpt;
-                const f = page.textFrames.add({ geometricBounds: [top, x, top + heightPt, x + wpt] });
-                rightCursor = x - GAP;
-                return f;
-              };
-              if (oneCol.length || bannerSlug) plan.push({ frame: mkLeft(CONTENT_BLOCK.widthIn), widthIn: CONTENT_BLOCK.widthIn, legals: oneCol, multi: false, border: false, banner: bannerSlug });
-              for (const l of multi) {
-                const w = legalColumnWidthIn(l.columnCount);
-                plan.push({ frame: mkRight(w), widthIn: w, legals: [l], multi: true, border: !!l.border });
-              }
-            } finally {
-              vp.horizontalMeasurementUnits = sH;
-              vp.verticalMeasurementUnits = sV;
-            }
-            if (!plan.length) throw new Error('Nothing to place.');
-            for (const p of plan) {
-              const blocks = buildLegalBlocks(p.legals, { banner: !!p.banner });
-              if (blocks.length) applyRichTextToFrame(id, p.frame, blocks, fmt);
-              // Same placer as a classified category banner: a hair under the
-              // column width (a full-width inline object oversets the line).
-              if (p.banner) {
-                await placeClassifiedHeader(id, doc, p.frame, 0, headerUrls[p.banner], p.banner, CONTENT_BLOCK.widthIn * 72 - 1);
-              }
-              // Per-frame styling for multi-column notices, re-applied to any
-              // continuation frames so the border/wrap carries across the thread.
-              const decorate = p.multi ? (f) => {
-                if (p.border) {
-                  applyFrameBorder(id, doc, f, 1);
-                  // Bordered notice: inset T0 / B0 / L0.0125" / R0.0125" (0.9pt).
-                  applyFrameInset(id, doc, f, 0, 0.9, 0, 0.9);
-                }
-                applyTextWrap(f, 4.5); // 0.0625 in standoff
-              } : null;
-              if (decorate) decorate(p.frame);
-              // Multi-column blocks sit at the right margin, so any overflow
-              // threads leftward to stay on the page.
-              fitOrThread(id, doc, page, p.frame, p.widthIn, decorate, p.multi);
-            }
-            resolve({ placed: items.length, frame: '' });
-            return;
-          }
-
-          // ── Classifieds / obits: a single 1-column block ─────────
-          const frame = createContentBlockFrame(id, doc, page, CONTENT_BLOCK.widthIn);
-          if (kind === 'classifieds') {
-            // A category gets a header graphic only if art is available for it:
-            // its own banner, or (an old category name) the banner drawn for it.
-            const resolveHeaderSlug = (cat) => (headerUrls ? headerSlugFor(cat, headerUrls) : null);
-            const { blocks, headerIdx, headerAnchors, photoAnchors, paraCat } = buildClassifiedBlocks(items, resolveHeaderSlug);
-            if (!blocks.length) throw new Error('Nothing to place.');
-            applyRichTextToFrame(id, frame, blocks, fmt);
-            // Style the remaining TEXT category headers (categories with no art).
-            try {
-              const styleName = (styleMap && styleMap.paragraph && (styleMap.paragraph.classifiedHeader || styleMap.paragraph.classifiedCategory)) || 'Classified Category';
-              const style = doc.paragraphStyles.itemByName(styleName);
-              if (style && style.isValid) {
-                const paras = frame.parentStory.paragraphs;
-                for (const i of headerIdx) {
-                  if (i < paras.length) paras.item(i).applyParagraphStyle(style, true);
-                }
-              }
-            } catch (e) { console.warn('[wvnews-print] classified header styling skipped:', e?.message || e); }
-            // STEP 1: anchor each category's header graphic into its placeholder
-            // (reverse order so paragraph indexes stay valid as inline objects
-            // shift the text). The banner PDFs are exactly one column wide, so
-            // size a hair NARROWER — an inline object equal to the line width
-            // oversets and spins fitOrThread into empty columns.
-            const hdrWidthPt = CONTENT_BLOCK.widthIn * 72 - 1;
-            for (let a = headerAnchors.length - 1; a >= 0; a--) {
-              const { paraIdx, slug } = headerAnchors[a];
-              await placeClassifiedHeader(id, doc, frame, paraIdx, headerUrls[slug], slug, hdrWidthPt);
-            }
-            // Paid listing photos, after the banners and in the same reverse
-            // order and for the same reason: anchoring an inline object
-            // reflows the text below it, so placing bottom-up keeps every
-            // remaining paragraph index valid.
-            //
-            // The feed sends a url only for a listing billed for a photo with
-            // a file attached, so the presence of an anchor IS the decision —
-            // see the marketplace route's classifieds branch.
-            for (let a = photoAnchors.length - 1; a >= 0; a--) {
-              await placeLinerPhoto(id, doc, frame, photoAnchors[a]);
-            }
-            // Record stable category boundaries so "Update Section Headers"
-            // can re-sync column banners after the artist reshapes columns.
-            if (headerUrls) {
-              const catHeads = [
-                ...headerAnchors.map(a => ({ paraIdx: a.paraIdx, slug: a.slug })),
-                ...headerIdx.map(i => ({ paraIdx: i, slug: null })),
-              ];
-              recordCategoryBoundaries(frame, catHeads);
-            }
-            fitOrThread(id, doc, page, frame, CONTENT_BLOCK.widthIn, null);
-            // STEP 2: repeat the current category's header atop every column
-            // (same engine the "Update Section Headers" button re-runs).
-            if (headerUrls) {
-              try {
-                await prefetchSectionHeaders(headerUrls, Object.keys(headerUrls));
-                _syncColumnHeaders(id, doc, frame, headerUrls);
-              } catch (e) { console.warn('[wvnews-print] column header repeat skipped:', e?.message || e); }
-            }
-            resolve({ placed: items.length, frame: frame.name || '' });
-            return;
-          }
-          // Obits: styled blocks in one threaded column, each with its
-          // portrait anchored inline at the top of the obit.
-          const { blocks, photoAnchors } = buildObitBlocks(items);
-          if (!blocks.length) throw new Error('Nothing to place.');
-          applyRichTextToFrame(id, frame, blocks, fmt);
-          // Anchor portraits LAST→FIRST so inserting each inline object
-          // doesn't shift the paragraph indices of anchors not yet placed.
-          for (let a = photoAnchors.length - 1; a >= 0; a--) {
-            await placeObitPhoto(id, doc, frame, photoAnchors[a]);
-          }
-          fitOrThread(id, doc, page, frame, CONTENT_BLOCK.widthIn, null);
-          resolve({ placed: items.length, frame: frame.label || frame.name || '' });
-        } catch (e) { reject(e); }
+        try { resolve(await placeMarketplaceBlockAt(pageContext(), kind, items, styleMap, headerUrls)); }
+        catch (e) { reject(e); }
       },
       id.ScriptLanguage.UXPSCRIPT, undefined,
       id.UndoModes.ENTIRE_SCRIPT,
       `WVNews Print: place ${kind}`,
     );
   });
+}
+
+// The placement itself, on the page `pc` names (pageContextOf).
+async function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null) {
+  const id = host();
+  if (!Array.isArray(items) || !items.length) throw new Error('Nothing available to place.');
+  const { doc, page } = pc;
+  const fmt = {
+    font: CONTENT_BLOCK.font,
+    pointSize: CONTENT_BLOCK.pointSize,
+    leading: CONTENT_BLOCK.leading,
+    justification: id.Justification.LEFT_JUSTIFIED,
+  };
+
+  // ── Legals ───────────────────────────────────────────────
+  // 1-column legals all flow into ONE shared block. Every legal
+  // wider than 1 column gets its OWN block, sized to its column
+  // width, with a 0.0625" text wrap and an optional 1pt border.
+  if (kind === 'legals') {
+    const oneCol = items.filter(l => (Number(l.columnCount) || 1) <= 1);
+    const multi  = items.filter(l => (Number(l.columnCount) || 1) > 1);
+    // The LEGALS banner (section-headers/legals.pdf) heads the section:
+    // anchored at the top of the 1-column block, which the section
+    // starts with at the left margin. Michael 2026-11-18. With only
+    // multi-column notices on the page, that block holds just the
+    // banner, so the section still gets its header. No art → no banner,
+    // as before.
+    const bannerSlug = headerUrls ? headerSlugFor('Legals', headerUrls) : null;
+
+    // Lay the blocks out left-to-right, computed in points.
+    const vp = doc.viewPreferences;
+    const sH = vp.horizontalMeasurementUnits, sV = vp.verticalMeasurementUnits;
+    vp.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
+    vp.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
+    const plan = [];
+    try {
+      const b = page.bounds;
+      const mp = page.marginPreferences;
+      const mLeft = typeof mp.left === 'number' ? mp.left : 36;
+      const mRight = typeof mp.right === 'number' ? mp.right : 36;
+      const mBottom = typeof mp.bottom === 'number' ? mp.bottom : 36;
+      const top = b[0] + FOLIO_OFFSET_IN * 72; // below the folio
+      const colH = (b[2] - b[0]) - FOLIO_OFFSET_IN * 72 - mBottom;
+      const heightPt = colH > 72 ? colH : 288;
+      const GAP = 9;
+      // Where each block goes, worked out before any is drawn.
+      const spots = [];
+      // 1-column legals flow from the LEFT margin (and thread right).
+      if (oneCol.length || bannerSlug) {
+        spots.push({ x: b[1] + mLeft, widthIn: CONTENT_BLOCK.widthIn, legals: oneCol, multi: false, border: false, banner: bannerSlug });
+      }
+      // Multi-column legals anchor to the RIGHT margin, stacking
+      // right-to-left, so they don't collide with the left-column flow.
+      let rightCursor = b[3] - mRight;
+      for (const l of multi) {
+        const w = legalColumnWidthIn(l.columnCount);
+        const x = rightCursor - w * 72;
+        spots.push({ x, widthIn: w, legals: [l], multi: true, border: !!l.border });
+        rightCursor = x - GAP;
+      }
+      // In a spread, a block stacked past this page would sit on the
+      // facing one. Say so before drawing anything.
+      const others = pc.run ? otherPagesAcross(page) : [];
+      if (spots.some((sp) => landsOn(others, sp.x, sp.x + sp.widthIn * 72))) {
+        throw new Error(`These legal notices are too wide together for ${pc.folio || 'this page'}: some would land on the facing page. Place them on a page with room for them.`);
+      }
+      for (const sp of spots) {
+        const frame = page.textFrames.add({ geometricBounds: [top, sp.x, top + heightPt, sp.x + sp.widthIn * 72] });
+        plan.push({ ...sp, frame });
+      }
+    } finally {
+      vp.horizontalMeasurementUnits = sH;
+      vp.verticalMeasurementUnits = sV;
+    }
+    if (!plan.length) throw new Error('Nothing to place.');
+    let overset = false;
+    for (const p of plan) {
+      const blocks = buildLegalBlocks(p.legals, { banner: !!p.banner });
+      if (blocks.length) applyRichTextToFrame(id, p.frame, blocks, fmt);
+      // Same placer as a classified category banner: a hair under the
+      // column width (a full-width inline object oversets the line).
+      if (p.banner) {
+        await placeClassifiedHeader(id, doc, p.frame, 0, headerUrls[p.banner], p.banner, CONTENT_BLOCK.widthIn * 72 - 1);
+      }
+      // Per-frame styling for multi-column notices, re-applied to any
+      // continuation frames so the border/wrap carries across the thread.
+      const decorate = p.multi ? (f) => {
+        if (p.border) {
+          applyFrameBorder(id, doc, f, 1);
+          // Bordered notice: inset T0 / B0 / L0.0125" / R0.0125" (0.9pt).
+          applyFrameInset(id, doc, f, 0, 0.9, 0, 0.9);
+        }
+        applyTextWrap(f, 4.5); // 0.0625 in standoff
+      } : null;
+      if (decorate) decorate(p.frame);
+      // Multi-column blocks sit at the right margin, so any overflow
+      // threads leftward to stay on the page.
+      if (fitOrThread(id, doc, page, p.frame, p.widthIn, decorate, p.multi).overset) overset = true;
+    }
+    return { placed: items.length, frame: '', folio: pc.folio, overset };
+  }
+
+  // ── Classifieds / obits: a single 1-column block ─────────
+  // In a spread or a whole-edition document, classifieds go into the
+  // story of the selected text frame instead, which the designer has
+  // threaded from page to page around the ads (§10.1).
+  const chain = (kind === 'classifieds' && pc.run) ? selectedLinerChain(pc) : null;
+  const frame = chain ? chain.frames[0] : createContentBlockFrame(id, doc, page, CONTENT_BLOCK.widthIn);
+  if (kind === 'classifieds') {
+    // A category gets a header graphic only if art is available for it:
+    // its own banner, or (an old category name) the banner drawn for it.
+    const resolveHeaderSlug = (cat) => (headerUrls ? headerSlugFor(cat, headerUrls) : null);
+    const { blocks, headerIdx, headerAnchors, photoAnchors, adPara } = buildClassifiedBlocks(items, resolveHeaderSlug);
+    if (!blocks.length) throw new Error('Nothing to place.');
+    applyRichTextToFrame(id, frame, blocks, fmt);
+    // Style the remaining TEXT category headers (categories with no art).
+    try {
+      const styleName = (styleMap && styleMap.paragraph && (styleMap.paragraph.classifiedHeader || styleMap.paragraph.classifiedCategory)) || 'Classified Category';
+      const style = doc.paragraphStyles.itemByName(styleName);
+      if (style && style.isValid) {
+        const paras = frame.parentStory.paragraphs;
+        for (const i of headerIdx) {
+          if (i < paras.length) paras.item(i).applyParagraphStyle(style, true);
+        }
+      }
+    } catch (e) { console.warn('[wvnews-print] classified header styling skipped:', e?.message || e); }
+    // Bold and featured, as the build sets them. Paragraph indexes still
+    // hold: the inline banners and photos below go into empty paragraphs.
+    applyClassifiedAddOns(doc, frame.parentStory, adPara);
+    // STEP 1: anchor each category's header graphic into its placeholder
+    // (reverse order so paragraph indexes stay valid as inline objects
+    // shift the text). The banner PDFs are exactly one column wide, so
+    // size a hair NARROWER — an inline object equal to the line width
+    // oversets and spins fitOrThread into empty columns.
+    const hdrWidthPt = CONTENT_BLOCK.widthIn * 72 - 1;
+    for (let a = headerAnchors.length - 1; a >= 0; a--) {
+      const { paraIdx, slug } = headerAnchors[a];
+      await placeClassifiedHeader(id, doc, frame, paraIdx, headerUrls[slug], slug, hdrWidthPt);
+    }
+    // Paid listing photos, after the banners and in the same reverse
+    // order and for the same reason: anchoring an inline object
+    // reflows the text below it, so placing bottom-up keeps every
+    // remaining paragraph index valid.
+    //
+    // The feed sends a url only for a listing billed for a photo with
+    // a file attached, so the presence of an anchor IS the decision —
+    // see the marketplace route's classifieds branch.
+    for (let a = photoAnchors.length - 1; a >= 0; a--) {
+      await placeLinerPhoto(id, doc, frame, photoAnchors[a]);
+    }
+    // Record stable category boundaries so "Update Section Headers"
+    // can re-sync column banners after the artist reshapes columns.
+    if (headerUrls) {
+      const catHeads = [
+        ...headerAnchors.map(a => ({ paraIdx: a.paraIdx, slug: a.slug })),
+        ...headerIdx.map(i => ({ paraIdx: i, slug: null })),
+      ];
+      recordCategoryBoundaries(frame, catHeads);
+    }
+    // The chain is the designer's: its frames are labelled as the
+    // liner story, which check-in cuts at each page edge, and what
+    // does not fit is counted, because check-in refuses it.
+    let overset = false;
+    if (chain) {
+      for (const f of chain.frames) { try { f.label = LINER_FRAME_LABEL; } catch (e) {} }
+    } else {
+      overset = fitOrThread(id, doc, page, frame, CONTENT_BLOCK.widthIn, null).overset;
+    }
+    // STEP 2: repeat the current category's header atop every column
+    // (same engine the "Update Section Headers" button re-runs). It
+    // draws a banner across the top of each frame, so only for
+    // one-column frames.
+    if (headerUrls && (!chain || chain.oneColumn)) {
+      try {
+        await prefetchSectionHeaders(headerUrls, Object.keys(headerUrls));
+        _syncColumnHeaders(id, doc, frame, headerUrls);
+      } catch (e) { console.warn('[wvnews-print] column header repeat skipped:', e?.message || e); }
+    }
+    return {
+      placed: items.length, frame: frame.name || '', folio: pc.folio, overset,
+      ...(chain ? { chain: true, folios: chain.folios, leftOver: oversetListings(frame.parentStory) } : {}),
+    };
+  }
+  // Obits: styled blocks in one threaded column, each with its
+  // portrait anchored inline at the top of the obit.
+  const { blocks, photoAnchors } = buildObitBlocks(items);
+  if (!blocks.length) throw new Error('Nothing to place.');
+  applyRichTextToFrame(id, frame, blocks, fmt);
+  // Anchor portraits LAST→FIRST so inserting each inline object
+  // doesn't shift the paragraph indices of anchors not yet placed.
+  for (let a = photoAnchors.length - 1; a >= 0; a--) {
+    await placeObitPhoto(id, doc, frame, photoAnchors[a]);
+  }
+  const { overset } = fitOrThread(id, doc, page, frame, CONTENT_BLOCK.widthIn, null);
+  return { placed: items.length, frame: frame.label || frame.name || '', folio: pc.folio, overset };
 }
 
 async function placePhotoInSelection(photo, story) {
@@ -1147,22 +1419,22 @@ async function placePhotoInSelection(photo, story) {
           if (!sel || !sel.length) throw new Error('Select an image frame first.');
           const frame = sel[0];
           if (groupedStoryMessage(frame, 'image frame')) throw new Error(groupedStoryMessage(frame, 'image frame'));
+          // The caption is looked for on the photo's own page: in a spread,
+          // the facing page's captionFrame belongs to another story (§6.3).
+          const pc = pageContext();
           const buf = await fetchBinary(photo.url);
           const ext = (photo.url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
           const tempPath = await writeTemp(`${story.id}-photo.${ext}`, buf);
           frame.place(tempPath);
           try { frame.fit(id.FitOptions.PROPORTIONALLY); } catch {}
-          const spread = frame.parent.parent || activeSpread();
-          const caption = frameOnSpread(spread, 'captionFrame');
+          const caption = frameNamed(itemsOnPage(pc), 'captionFrame');
           if (caption) {
             const text = [photo.caption, photo.credit ? `— ${photo.credit}` : ''].filter(Boolean).join(' ');
             await flowIntoFrame(caption, 'caption', text, null, null, story);
           }
-          const doc = activeDocument();
-          const win = doc.layoutWindows[0];
           resolve({
-            documentName: doc.name,
-            page: win ? win.activePage.name : '',
+            documentName: pc.fileName,
+            page: pc.folio,
             framesBound: ['photo'],
           });
         } catch (e) { reject(e); }
@@ -1468,7 +1740,6 @@ async function placeStoryIntoSelectedFrame(story, styleMap) {
             console.warn('[wvnews-print] could not remove bounding rectangle:', e);
           }
 
-          const win = doc.layoutWindows[0];
           const framesBound = Object.entries(created)
             .filter(([, f]) => !!f)
             .map(([k]) => k);
@@ -1491,9 +1762,11 @@ async function placeStoryIntoSelectedFrame(story, styleMap) {
             doc.viewPreferences.horizontalMeasurementUnits = origHUnits;
           } catch { /* best-effort */ }
 
+          // The page the box was drawn on, not the page in view.
+          const pc = contextFor(doc, page);
           resolve({
-            documentName: doc.name,
-            page: win ? win.activePage.name : '',
+            documentName: pc.fileName,
+            page: pc.folio,
             framesBound,
           });
         } catch (e) {
@@ -1780,9 +2053,14 @@ async function captureSourceForJump(slug, styleMap) {
             console.warn('[wvnews-print] could not append turnline:', e);
           }
 
+          // The turnline prints InDesign's page name, which a page keeps in a
+          // spread. The record names the folio and the page's own file.
+          const src = (() => { try { return contextFor(activeDocument(), source.parentPage); } catch { return null; } })();
           const payload = {
             sourcePage,
             sourceDocName: activeDocument().name,
+            sourceFolio: (src && src.folio) || sourcePage,
+            sourceFile: (src && src.fileName) || activeDocument().name,
             slug: safeSlug,
             overflowText,
             overflowChars: overflowText.length,
@@ -1946,12 +2224,15 @@ async function completeJumpToFrame(pending, styleMap) {
             console.warn('[wvnews-print] turnline patch failed:', e);
           }
 
+          const dst = (() => { try { return contextFor(activeDocument(), dest.parentPage); } catch { return null; } })();
           restoreUnits();
           resolve({
             sourceDocName: pending.sourceDocName,
             sourcePage: pending.sourcePage,
             destDocName,
             destPage,
+            destFolio: (dst && dst.folio) || destPage,
+            destFile: (dst && dst.fileName) || destDocName,
             slug: pending.slug,
             patchedInDoc,
             jumpPlaced: true,   // keyword + continued always inserted into dest body now
@@ -2107,6 +2388,10 @@ async function verifyPlacedAssets() {
           for (let d = 0; d < id.app.documents.length; d++) {
             const doc = id.app.documents.item(d);
             docNames.push(doc.name);
+            // A spread records its placements under each page's own file,
+            // so it counts as having those files open.
+            const run = runOf(doc);
+            if (run && run.editionId) for (const f of run.folios) docNames.push(cloudPageTempName(run.editionId, f));
             for (let p = 0; p < doc.pages.length; p++) {
               const page = doc.pages.item(p);
               const items = page.allPageItems;
@@ -2191,6 +2476,11 @@ async function autoPaginatePage(pubProfile, pageRole, stories) {
   if (!stories || !stories.length) {
     throw new Error('No stories provided to paginate.');
   }
+  // The panel refuses a spread's page before this (ensureFront); this
+  // refuses whatever else is in front that is a spread.
+  let front = null;
+  try { front = activeDocument(); } catch { /* placing says so */ }
+  if (front) refuseInRun(front, 'Paginate');
   // Prefer a bespoke config for this folio (e.g. A1.json); otherwise fall
   // back to the profile's generic inside-page grid (_inside.json) so every
   // inside page (A2, A3, B1, …) can paginate without a file per folio.
@@ -2348,9 +2638,8 @@ async function placeAndBindStoryBlock(blockId, story, anchor) {
   // === Phase 1: place (no doScript — UXP's doScript holds the main
   // thread which blocks the async place pipeline; deadlocks if we
   // try to await inside it).
-  const doc = activeDocument();
-  const win = doc.layoutWindows[0];
-  const page = win ? win.activePage : doc.pages.item(0);
+  const pc = pageContext();
+  const { doc, page } = pc;
 
   // Snapshot existing item ids so we can identify new items via diff.
   const existingIds = new Set();
@@ -4497,9 +4786,8 @@ async function placeAdSized(asset) {
     id.app.doScript(
       async () => {
         try {
-          const doc = activeDocument();
-          const win = doc.layoutWindows.length ? doc.layoutWindows[0] : null;
-          const page = win ? win.activePage : doc.pages.item(0);
+          const pc = pageContext();
+          const { doc, page } = pc;
           const wPt = (Number(asset.widthIn) || 5) * 72;
           const hPt = (Number(asset.heightIn) || 5) * 72;
           const buf = await fetchBinary(asset.fileUrl);
@@ -4526,7 +4814,7 @@ async function placeAdSized(asset) {
             vp.horizontalMeasurementUnits = sH;
             vp.verticalMeasurementUnits = sV;
           }
-          resolve({ placed: 1, page: page.name, frameLabel });
+          resolve({ placed: 1, page: pc.folio, frameLabel });
         } catch (e) { reject(e); }
       },
       id.ScriptLanguage.UXPSCRIPT, undefined,
@@ -4547,16 +4835,12 @@ function placedAdOrderIdsOnActivePage() {
   const out = [];
   const seen = new Set();
   try {
-    const doc = activeDocument();
-    const win = doc.layoutWindows.length ? doc.layoutWindows[0] : null;
-    const page = win ? win.activePage : doc.pages.item(0);
-    for (const c of [page, page.parent]) {
-      for (const it of (c.allPageItems || [])) {
-        try {
-          const ad = parseAdFrameLabel(it.label);
-          if (ad && ad.kind === 'order' && !ad.holding && !seen.has(ad.id)) { seen.add(ad.id); out.push(ad.id); }
-        } catch (e) {}
-      }
+    // In a spread, only this page's: the facing page is published on its own.
+    for (const it of itemsOnPage(pageContext())) {
+      try {
+        const ad = parseAdFrameLabel(it.label);
+        if (ad && ad.kind === 'order' && !ad.holding && !seen.has(ad.id)) { seen.add(ad.id); out.push(ad.id); }
+      } catch (e) {}
     }
   } catch (e) {}
   return out;
@@ -4591,12 +4875,12 @@ function placedAdOrderIdsOnActivePage() {
 // with older artwork" flag.
 async function refreshPlacedAdsOnActivePage(editionId) {
   const id = host();
-  const doc = activeDocument();
-  if (!doc) throw new Error('No document is open.');
+  const pc = pageContext();
+  const { doc } = pc;
   if (!editionId) throw new Error('No edition selected.');
-
-  const win = doc.layoutWindows.length ? doc.layoutWindows[0] : null;
-  const pageObj = win ? win.activePage : doc.pages.item(0);
+  // The page's own file and folio, for the placement records: in a spread,
+  // not the spread's name, and not every ad on it under one folio (§6.3).
+  const where = { folio: pc.folio, fileName: pc.fileName };
 
   // Every labelled ad well on this page, with its holding caption if it has
   // one. The caption is a separate frame the build labelled
@@ -4604,19 +4888,17 @@ async function refreshPlacedAdsOnActivePage(editionId) {
   // order number prints over the ad.
   const wells = [];
   const captions = {};
-  for (const c of [pageObj, pageObj.parent]) {
-    for (const it of (c.allPageItems || [])) {
-      try {
-        const label = String(it.label || '');
-        const ad = parseAdFrameLabel(label);
-        if (!ad) continue;
-        // Keyed by the well's label exactly as written, as `w.frameLabel` is.
-        if (ad.holding) { captions[label.slice(0, -'-holding'.length)] = it; continue; }
-        wells.push({ frame: it, kind: ad.kind, assetId: ad.id, pieceKey: ad.pieceKey, frameLabel: label });
-      } catch (e) { /* skip an item we cannot read */ }
-    }
+  for (const it of itemsOnPage(pc)) {
+    try {
+      const label = String(it.label || '');
+      const ad = parseAdFrameLabel(label);
+      if (!ad) continue;
+      // Keyed by the well's label exactly as written, as `w.frameLabel` is.
+      if (ad.holding) { captions[label.slice(0, -'-holding'.length)] = it; continue; }
+      wells.push({ frame: it, kind: ad.kind, assetId: ad.id, pieceKey: ad.pieceKey, frameLabel: label });
+    } catch (e) { /* skip an item we cannot read */ }
   }
-  if (!wells.length) return { checked: 0, replaced: 0, unchanged: 0, failed: 0, details: [], swapped: [] };
+  if (!wells.length) return { checked: 0, replaced: 0, unchanged: 0, failed: 0, details: [], swapped: [], ...where };
 
   let replaced = 0, unchanged = 0, failed = 0;
   const details = [];
@@ -4673,7 +4955,7 @@ async function refreshPlacedAdsOnActivePage(editionId) {
       console.warn('[wvnews-print] refresh failed for', w.frameLabel, e?.message || e);
     }
   }
-  return { checked: wells.length, replaced, unchanged, failed, details, swapped };
+  return { checked: wells.length, replaced, unchanged, failed, details, swapped, ...where };
 }
 
 // Page count of the active document (for Full-Color page gating).
@@ -4755,80 +5037,90 @@ async function placeClassifiedSection(page, spread, items, styleMap, doc) {
     console.warn('[wvnews-print] classified header styling skipped:', e?.message || e);
   }
 
-  // ── Paid add-ons ───────────────────────────────────────────────────
-  //
-  // Bold and featured are sold on every classified and printed nothing: the
-  // flags were priced and stored but never reached the page, so a customer
-  // paid $3 for a headline that came out identical to its neighbour's.
-  //
-  // A classified prints as one paragraph in a flowing column, so "a 3pt
-  // frame" is a PARAGRAPH BORDER rather than a drawn rectangle — a rectangle
-  // would have to be positioned against text that reflows every time the
-  // column does. The bold and the size apply to the HEADLINE's characters,
-  // not the whole line, because that is what was sold.
-  if (adPara.length) {
-    try {
-      const paras = frame.parentStory.paragraphs;
-      for (const { idx, headline, look } of adPara) {
-        if (idx >= paras.length) continue;
-        const para = paras.item(idx);
+  // Paid add-ons (applyClassifiedAddOns).
+  applyClassifiedAddOns(doc, frame.parentStory, adPara);
+  return placedIds;
+}
 
-        // The headline's characters, when the line starts with it. Otherwise
-        // the whole paragraph — better to bold a little too much than to
-        // charge for bold and print none.
-        let range = para;
-        try {
-          const contents = String(para.contents || '');
-          if (headline && contents.indexOf(headline) === 0) {
-            range = para.characters.itemByRange(0, headline.length - 1);
-          }
-        } catch (e) { /* fall back to the paragraph */ }
+// ── Paid add-ons ───────────────────────────────────────────────────
+//
+// Bold and featured are sold on every classified and printed nothing: the
+// flags were priced and stored but never reached the page, so a customer
+// paid $3 for a headline that came out identical to its neighbour's.
+//
+// A classified prints as one paragraph in a flowing column, so "a 3pt
+// frame" is a PARAGRAPH BORDER rather than a drawn rectangle — a rectangle
+// would have to be positioned against text that reflows every time the
+// column does. The bold and the size apply to the HEADLINE's characters,
+// not the whole line, because that is what was sold.
+//
+// `adPara`: [{ idx, headline, look }], each a listing's paragraph index in
+// `story`, its headline and classifiedPresentation() of it. Build Pages and
+// Place Classifieds both use this, so listings placed from the Marketplace
+// tab print what was paid for too: a whole edition opened as one document
+// gets its liners that way (DESIGN-spread-documents.md §10.1).
+function applyClassifiedAddOns(doc, story, adPara) {
+  if (!adPara || !adPara.length) return;
+  try {
+    const paras = story.paragraphs;
+    for (const { idx, headline, look } of adPara) {
+      if (idx >= paras.length) continue;
+      const para = paras.item(idx);
 
-        if (look.headlineBold) {
-          // fontStyle is the reliable lever here: applying a character style
-          // would need one to exist in every publication's template. Bold
-          // first, then whatever heavier weight the family actually has.
-          try { range.fontStyle = 'Bold'; } catch (e) {
-            try { range.fontStyle = 'Semibold'; } catch (e2) {
-              console.warn('[wvnews-print] classified bold unavailable in this font');
-            }
+      // The headline's characters, when the line starts with it. Otherwise
+      // the whole paragraph — better to bold a little too much than to
+      // charge for bold and print none.
+      let range = para;
+      try {
+        const contents = String(para.contents || '');
+        if (headline && contents.indexOf(headline) === 0) {
+          range = para.characters.itemByRange(0, headline.length - 1);
+        }
+      } catch (e) { /* fall back to the paragraph */ }
+
+      if (look.headlineBold) {
+        // fontStyle is the reliable lever here: applying a character style
+        // would need one to exist in every publication's template. Bold
+        // first, then whatever heavier weight the family actually has.
+        try { range.fontStyle = 'Bold'; } catch (e) {
+          try { range.fontStyle = 'Semibold'; } catch (e2) {
+            console.warn('[wvnews-print] classified bold unavailable in this font');
           }
-        }
-        if (look.headlineScale > 1) {
-          try {
-            const base = Number(range.pointSize) || Number(para.pointSize) || 0;
-            if (base > 0) range.pointSize = Number((base * look.headlineScale).toFixed(2));
-          } catch (e) { /* size is a nicety; the frame is the signal */ }
-        }
-        // The rest of the line — the body — goes semibold on an upgraded ad.
-        // This is what buys the bold add-on its visibility without touching
-        // the ads that did not pay for it: an ordinary classified keeps
-        // exactly the setting it has always had.
-        if (look.bodyEmphasis && range !== para) {
-          try {
-            const total = para.characters.length;
-            if (headline && total > headline.length) {
-              const body = para.characters.itemByRange(headline.length, total - 1);
-              try { body.fontStyle = 'Semibold'; } catch (e) {
-                // Many newsprint faces ship Regular/Bold and nothing between.
-                // Leaving the body alone is better than jumping it to Bold,
-                // which would flatten the headline's own emphasis.
-                console.warn('[wvnews-print] no Semibold in this font — classified body left as set');
-              }
-            }
-          } catch (e) { /* body emphasis is secondary to the headline */ }
-        }
-        if (look.frameWeightPt) {
-          const refused = setFeaturedBorder(para, doc, look.frameWeightPt);
-          if (refused.length) console.warn('[wvnews-print] featured border: InDesign refused', refused.join(', '));
         }
       }
-      console.log(`[wvnews-print] classifieds: styled ${adPara.length} paid add-on(s)`);
-    } catch (e) {
-      console.warn('[wvnews-print] classified add-on styling skipped:', e?.message || e);
+      if (look.headlineScale > 1) {
+        try {
+          const base = Number(range.pointSize) || Number(para.pointSize) || 0;
+          if (base > 0) range.pointSize = Number((base * look.headlineScale).toFixed(2));
+        } catch (e) { /* size is a nicety; the frame is the signal */ }
+      }
+      // The rest of the line — the body — goes semibold on an upgraded ad.
+      // This is what buys the bold add-on its visibility without touching
+      // the ads that did not pay for it: an ordinary classified keeps
+      // exactly the setting it has always had.
+      if (look.bodyEmphasis && range !== para) {
+        try {
+          const total = para.characters.length;
+          if (headline && total > headline.length) {
+            const body = para.characters.itemByRange(headline.length, total - 1);
+            try { body.fontStyle = 'Semibold'; } catch (e) {
+              // Many newsprint faces ship Regular/Bold and nothing between.
+              // Leaving the body alone is better than jumping it to Bold,
+              // which would flatten the headline's own emphasis.
+              console.warn('[wvnews-print] no Semibold in this font — classified body left as set');
+            }
+          }
+        } catch (e) { /* body emphasis is secondary to the headline */ }
+      }
+      if (look.frameWeightPt) {
+        const refused = setFeaturedBorder(para, doc, look.frameWeightPt);
+        if (refused.length) console.warn('[wvnews-print] featured border: InDesign refused', refused.join(', '));
+      }
     }
+    console.log(`[wvnews-print] classifieds: styled ${adPara.length} paid add-on(s)`);
+  } catch (e) {
+    console.warn('[wvnews-print] classified add-on styling skipped:', e?.message || e);
   }
-  return placedIds;
 }
 
 // The frame a featured classified paid for, as a paragraph border.
@@ -4842,6 +5134,11 @@ async function placeClassifiedSection(page, spread, items, styleMap, doc) {
 //
 // Each setting goes on by itself, so one InDesign refuses cannot cost the
 // rest. → the names of any it refused.
+//
+// The insets and spacing carry their unit. InDesign reads a bare number in
+// the document's ruler units, and the YBB template is in inches: 3 and 6
+// came out as a 3in inset and 6in above and below each featured ad (found
+// 2026-12-18 on a copy of a YBB page). Line weights are always points.
 function setFeaturedBorder(para, doc, weightPt) {
   const refused = [];
   const set = (name, value) => {
@@ -4855,12 +5152,12 @@ function setFeaturedBorder(para, doc, weightPt) {
   set('paragraphBorderColor', () => doc.colors.item('Black'));
   // Without insets the border sits on the type; without space the borders
   // of two adjacent featured ads collide into one box.
-  set('paragraphBorderTopOffset', 3);
-  set('paragraphBorderBottomOffset', 3);
-  set('paragraphBorderLeftOffset', 3);
-  set('paragraphBorderRightOffset', 3);
-  set('spaceBefore', 6);
-  set('spaceAfter', 6);
+  set('paragraphBorderTopOffset', '3pt');
+  set('paragraphBorderBottomOffset', '3pt');
+  set('paragraphBorderLeftOffset', '3pt');
+  set('paragraphBorderRightOffset', '3pt');
+  set('spaceBefore', '6pt');
+  set('spaceAfter', '6pt');
   return refused;
 }
 
@@ -5658,7 +5955,8 @@ module.exports = {
   STORY_BLOCK_IDS,
   verifyPlacedAssets,
   buildEditionPages,
-  activeDocument, activePageLabel, activeDocFolio,
+  activeDocument, activePageLabel, activeDocFolio, activePageFileName, pageContext, pageContextOf,
+  itemsOnPage, placeMarketplaceBlockAt,
   placeAdSized, placedAdOrderIdsOnActivePage, activeDocPageCount,
   refreshPlacedAdsOnActivePage, slotIdentity,
   openDownloadedPage, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,

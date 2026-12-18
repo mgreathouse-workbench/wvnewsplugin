@@ -546,6 +546,14 @@ test('two liner frames threaded on one page refuse check-in', async (t) => {
   assert.equal(calls.length, 1);
 });
 
+test('liners that need more room once cut refuse check-in, naming the page', async (t) => {
+  const { pages, calls } = await withEdition(t, { hooks: { split: () => ({ threadsAcross: [], liners: { overflowed: ['A6'] }, pages: {} }) } });
+  await assert.rejects(pages.checkinSpread('A1'),
+    /The liners on A6 need more room on a page of their own than the document showed: .*Make a line or two of room on A6, then check in again\. Nothing was uploaded\./);
+  assert.equal(calls.length, 1);
+  assert.equal(pages.recordFor(YBB, 'A1').spread, 'A1-A12');
+});
+
 test('any other story across a page edge is still refused', async (t) => {
   const { pages } = await withEdition(t, { hooks: { split: () => ({ threadsAcross: ['Garage sale Saturday'], pages: {} }) } });
   await assert.rejects(pages.checkinSpread('A1'), (e) => {

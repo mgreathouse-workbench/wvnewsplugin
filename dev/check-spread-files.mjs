@@ -3,6 +3,7 @@
 //
 //   node dev/check-spread-files.mjs --case pair --in <dir> --out <dir> --prefix spike --folios A2,A3
 //   node dev/check-spread-files.mjs --case run  --in <dir> --out <dir> --prefix ybb  --folios A1,A2,…,A12
+//   node dev/check-spread-files.mjs --case place --in <dir> --out <dir> --prefix ybb --folios A1,A2,…,A12
 //
 // <in> holds the page files as <prefix>-<folio>.indd; they are only read.
 // <out> is where every copy, the run document and the split pages go, plus
@@ -21,8 +22,8 @@ const { editionRun } = require('../plugin/wvnews-print/spread-pairs.js');
 const opt = {};
 for (let i = 2; i < process.argv.length; i += 2) opt[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
 const kase = opt.case;
-if (!['pair', 'run'].includes(kase) || !opt.in || !opt.out || !opt.folios) {
-  console.error('usage: check-spread-files.mjs --case pair|run --in DIR --out DIR --prefix NAME --folios A2,A3');
+if (!['pair', 'run', 'place'].includes(kase) || !opt.in || !opt.out || !opt.folios) {
+  console.error('usage: check-spread-files.mjs --case pair|run|place --in DIR --out DIR --prefix NAME --folios A2,A3');
   process.exit(2);
 }
 const folios = opt.folios.split(',');
@@ -35,7 +36,7 @@ for (const f of folios) {
 mkdirSync(outDir, { recursive: true });
 for (const n of readdirSync(outDir)) if (/^(wv_CHECK_|orig-|report-)/.test(n)) rmSync(join(outDir, n));
 
-const run = kase === 'run' ? editionRun(folios.map((folio) => ({ folio }))) : null;
+const run = kase === 'pair' ? null : editionRun(folios.map((folio) => ({ folio })));
 const args = {
   case: kase, inDir, outDir, prefix: opt.prefix, folios: run ? run.folios : folios,
   facings: run ? run.facings : [folios],

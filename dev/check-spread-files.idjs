@@ -16,6 +16,12 @@
 //         through one frame a page, cut and split, every line measured before
 //         and after; then overset, two frames on one page and a non-liner
 //         thread across pages, each refused with the page files untouched.
+//   place A whole edition (YBB) through the plugin's own placement code
+//         (indesign.js, DESIGN-spread-documents.md step 4): each page's
+//         context and items; classifieds from the Marketplace into an
+//         unlabelled threaded chain, too many (refused at check-in) and then
+//         enough (cut and split, every line measured); obits kept off the
+//         facing page; legals too wide for a page refused before drawing.
 
 const ID = require('indesign');
 const { app, SaveOptions, Justification, TextWrapModes, MeasurementUnits, RulerOrigin } = ID;
@@ -301,7 +307,10 @@ function measure(doc, folioFor) {
     return out;
   });
 }
-function compareMeasures(before, after) {
+// strict: fail on any line that moved. The place case passes false: there
+// the joined document's composition depends on how it was edited, so lines
+// are only measured, and comparePageTexts is what must hold.
+function compareMeasures(before, after, { strict = true } = {}) {
   const res = { linesCompared: 0, linesDiffer: 0, maxDy: 0, maxDx: 0, maxDx2: 0, pages: {} };
   for (const f of Object.keys(before)) {
     const b = before[f], a = after[f];
@@ -328,7 +337,30 @@ function compareMeasures(before, after) {
     if (b.lines.length !== a.lines.length) res.linesDiffer += Math.abs(b.lines.length - a.lines.length);
     res.pages[f] = { lines: b.lines.length, after: a.lines.length, overset: a.overset, frames: a.frames, diffs };
   }
-  if (res.linesDiffer) fail(`liner lines moved or changed: ${res.linesDiffer} of ${res.linesCompared}`);
+  if (strict && res.linesDiffer) fail(`liner lines moved or changed: ${res.linesDiffer} of ${res.linesCompared}`);
+  return res;
+}
+// Each page's liner text, before the cut and after, the same: what the cut
+// is allowed to change is a hyphen at the cut and the returns it ended on (a
+// page ending on a blank line between listings loses that line). And no
+// page overset.
+function comparePageTexts(before, after) {
+  const res = { pages: {}, differ: [] };
+  const text = (m) => (m ? m.lines.map((l) => l[3]).join('') : '');
+  for (const f of Object.keys(before)) {
+    let b = text(before[f]), a = text(after[f]);
+    if (!after[f]) { res.differ.push(`${f} missing`); continue; }
+    b = b.replace(/\r+$/, ''); a = a.replace(/\r+$/, '');
+    const hyphen = a.endsWith('-') && !b.endsWith('-');
+    if (hyphen) a = a.slice(0, -1);
+    res.pages[f] = { chars: b.length, hyphen, overset: after[f].overset };
+    if (a !== b) {
+      let i = 0; while (i < a.length && a[i] === b[i]) i++;
+      res.differ.push(`${f} at ${i}: “${b.slice(i, i + 30)}” became “${a.slice(i, i + 30)}”`);
+    }
+    if (after[f].overset) res.differ.push(`${f} overset after the cut`);
+  }
+  if (res.differ.length) fail(`page text changed in the cut: ${res.differ.slice(0, 3).join('; ')}`);
   return res;
 }
 
@@ -364,7 +396,7 @@ async function main(args) {
     editionId: ED, key, show: false,
     pages: folios.map((f) => ({ folio: f, arrayBuffer: src[f] })),
     facings: args.facings,
-    label: { editionId: ED, key, folios, facings: args.facings, check: true },
+    label: { editionId: ED, key, kind: args.case === 'pair' ? 'pair' : 'edition', folios, facings: args.facings, check: true },
   }));
   if (!made) return;
   report.assembled = { fileName: made.fileName, pages: Object.keys(made.pages) };
@@ -397,7 +429,7 @@ async function main(args) {
 
   const splitAll = (extra = {}) => sf.splitSpread({
     editionId: ED, key, fileName: runName, doc: null, pages: pagesArg(),
-    facings: args.facings, folios, cutLiners: args.case === 'run', ...extra,
+    facings: args.facings, folios, cutLiners: args.case !== 'pair', ...extra,
   });
   async function judgeAll(label, expect = {}) {
     const res = {};
@@ -424,6 +456,7 @@ async function main(args) {
 
   if (args.case === 'pair') await pairEdits({ out, sf, folios, key, runName, runBytes, splitAll, judgeAll });
   if (args.case === 'run') await runLiners({ out, folios, runName, runBytes, splitAll, judgeAll, pageName, linerPages: args.linerPages });
+  if (args.case === 'place') await placeCase({ out, folios, key, runName, runBytes, splitAll, judgeAll, pageName, linerPages: args.linerPages });
 }
 
 async function pairEdits({ out, folios, runName, runBytes, splitAll, judgeAll }) {
@@ -542,6 +575,193 @@ async function runLiners({ out, folios, runName, runBytes, splitAll, judgeAll, p
     const t2 = b.textFrames.add({ geometricBounds: [bb[0] + 20, bb[1] + 20, bb[0] + 60, bb[1] + 200] });
     t1.nextTextFrame = t2; t1.parentStory.contents = 'Garage sale Saturday, threaded from the front to the back page.';
   }, (res) => res.threadsAcross.length === 1 && res.threadsAcross[0].indexOf('Garage sale') === 0);
+}
+
+// ── The plugin's own placement on the run document (step 4) ──
+
+// Listings shaped like the Marketplace feed: every fourth featured, every
+// seventh of the rest bold.
+function feedListings(count) {
+  const out = [], perCat = Math.ceil(count / CATS.length);
+  let made = 0;
+  for (let c = 0; c < CATS.length && made < count; c++) {
+    for (let k = 0; k < perCat && made < count; k++, made++) {
+      const headline = `${pick(WORDS)} ${pick(WORDS)}${rnd() < 0.5 ? ` ${pick(WORDS)}` : ''}`.toUpperCase();
+      const body = [], ns = 1 + Math.floor(rnd() * 5);
+      for (let s = 0; s < ns; s++) body.push(sentence());
+      body.push(`Call 304-${200 + Math.floor(rnd() * 700)}-${1000 + Math.floor(rnd() * 8999)}.`);
+      const featured = made % 4 === 2;
+      out.push({ id: `check-${made}`, category: CATS[c], headline, text: body.join(' '), featured, bold: !featured && made % 7 === 3 });
+    }
+  }
+  return out;
+}
+function feedObits(count) {
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const body = [];
+    for (let s = 0; s < 6; s++) body.push(sentence());
+    out.push({ id: `obit-${i}`, name: `${pick(WORDS)} ${pick(WORDS)}`.toUpperCase(), city: 'Clarksburg', text: body.join(' '), funeral: 'Services Saturday.' });
+  }
+  return out;
+}
+// One 5-column frame a page, threaded and unlabelled, as a designer draws
+// them; the ads get a text wrap as in flowLiners.
+function chainFrames(doc, folios) {
+  return withPoints(doc, () => {
+    const frames = [];
+    for (const f of folios) {
+      const page = pageFor(doc, f), pb = page.bounds, mp = page.marginPreferences;
+      for (const it of list(page.pageItems)) {
+        if (/^order-\d+/.test(String(it.label))) {
+          const tw = it.textWrapPreferences;
+          tw.textWrapMode = TextWrapModes.BOUNDING_BOX_TEXT_WRAP; tw.textWrapOffset = [9, 0, 0, 0];
+        }
+      }
+      const tf = page.textFrames.add({ geometricBounds: [pb[0] + mp.top, pb[1] + mp.left, pb[2] - mp.bottom, pb[3] - mp.right] });
+      tf.textFramePreferences.textColumnCount = 5; tf.textFramePreferences.textColumnGutter = 9;
+      if (frames.length) frames[frames.length - 1].nextTextFrame = tf;
+      frames.push(tf);
+    }
+    return frames;
+  });
+}
+const isTopLevel = (it) => { try { return String(it.parent).indexOf('[object Spread]') === 0; } catch { return false; } };
+
+async function placeCase({ out, folios, key, runName, runBytes, splitAll, judgeAll, pageName, linerPages }) {
+  // Loaded here only: the other cases check spread-files.js on its own.
+  const id = require('../plugin/wvnews-print/indesign.js');
+
+  // 1. Each page's context and items; obits and legals beside a facing page.
+  await writeFile(out, runName, runBytes);
+  await step('place: each page\'s context and items', async () => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      const res = {};
+      for (const f of folios) {
+        const page = pageFor(d, f);
+        const pc = id.pageContextOf(d, page);
+        const top = list(page.pageItems)[0] || null;
+        const byItem = top ? id.pageContextOf(d, top).folio : f;
+        const mine = id.itemsOnPage(pc).filter(isTopLevel).map((it) => it.id).sort();
+        const want = itemsOf(page).map((it) => it.id).sort();
+        res[f] = { folio: pc.folio, file: pc.fileName, byItem, items: mine.length };
+        if (pc.folio !== f || byItem !== f) fail(`${f}: context says ${pc.folio}, by an item ${byItem}`);
+        if (pc.fileName !== pageName(f)) fail(`${f}: file ${pc.fileName}`);
+        if (!pc.run || pc.run.key !== key) fail(`${f}: no run record`);
+        if (JSON.stringify(mine) !== JSON.stringify(want)) fail(`${f}: items ${mine.length}, expected ${want.length}`);
+      }
+      // Does a spread list its pages' items too? (Refresh Artwork used to count them twice.)
+      const sp = pageFor(d, linerPages[0]).parent;
+      const onPages = new Set(list(sp.pages).flatMap((p) => list(p.allPageItems).map((it) => it.id)));
+      report.spreadListsPageItems = list(sp.allPageItems).filter((it) => onPages.has(it.id)).length;
+      report.contexts = res;
+    } finally { await close(d); }
+  });
+
+  await step('place: obits and legals stay off the facing page', async () => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      const [L, R] = [linerPages[0], linerPages[1]];          // A2|A3
+      const lp = pageFor(d, L), rp = pageFor(d, R);
+      const count = () => ({ [L]: list(lp.allPageItems).length, [R]: list(rp.allPageItems).length });
+      const before = count();
+      let refused = '';
+      try { await id.placeMarketplaceBlockAt(id.pageContextOf(d, rp), 'legals', [1, 2, 3].map((i) => ({ id: `legal-${i}`, columnCount: 4, text: `Legal notice ${i}.` }))); }
+      catch (e) { refused = e.message; }
+      if (!/too wide together for/.test(refused)) fail(`legals across the gutter: ${refused || 'placed'}`);
+      if (JSON.stringify(count()) !== JSON.stringify(before)) fail(`refused legals drew something: ${JSON.stringify(count())}`);
+      const frameIds = () => new Set(list(lp.parent.allPageItems).filter((it) => String(it) === '[object TextFrame]').map((it) => it.id));
+      const had = frameIds();
+      const r = await id.placeMarketplaceBlockAt(id.pageContextOf(d, lp), 'obits', feedObits(160));
+      const after = count();
+      const xs = withPoints(d, () => {
+        const rb = rp.bounds;
+        const added = list(lp.parent.allPageItems).filter((it) => String(it) === '[object TextFrame]' && !had.has(it.id));
+        return { frames: added.length, onFacing: added.filter((t) => { const gb = t.geometricBounds; return gb[3] > rb[1] && gb[1] < rb[3]; }).length };
+      });
+      report.obits = { result: r, frames: xs.frames, onFacing: xs.onFacing, items: after, legalsRefused: refused };
+      if (!r.overset) fail('the obits fitted on one page, so nothing tested the gutter: use more');
+      if (xs.onFacing) fail(`${xs.onFacing} obit frames on ${R}`);
+      if (after[R] !== before[R]) fail(`${R} gained items: ${before[R]} → ${after[R]}`);
+    } finally { await close(d); }
+  });
+
+  // 2. Too many classifieds: placed, counted, and refused at check-in.
+  const placeLiners = async (count, select) => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      const frames = chainFrames(d, linerPages);
+      const pc = id.pageContextOf(d, frames[select]);
+      if (pc.folio !== linerPages[select]) fail(`the selected frame's page is ${pc.folio}`);
+      const items = feedListings(count);
+      const r = await id.placeMarketplaceBlockAt(pc, 'classifieds', items, null, null);
+      const story = frames[0].parentStory;
+      const paras = list(story.paragraphs);
+      const bordered = paras.filter((p) => { try { return p.paragraphBorderOn === true; } catch { return false; } });
+      const spacing = bordered.length ? withPoints(d, () => [bordered[0].spaceBefore, bordered[0].paragraphBorderTopOffset, bordered[0].paragraphBorderTopLineWeight]) : null;
+      const info = {
+        result: r, listings: items.length, featured: items.filter((i) => i.featured).length, bordered: bordered.length,
+        featuredSpacingPt: spacing, labelled: frames.filter((t) => t.label === LINER).length, frames: frames.length,
+      };
+      await saveDoc(d);
+      return { d, info };
+    } catch (e) { await close(d); throw e; }
+  };
+  await writeFile(out, runName, runBytes);
+  const over = await step('place: too many classifieds', async () => {
+    const { d, info } = await placeLiners(900, 3);
+    await close(d);
+    return info;
+  });
+  report.placeOver = over;
+  if (over) {
+    if (!over.result.chain || JSON.stringify(over.result.folios) !== JSON.stringify(linerPages)) fail(`chain ${JSON.stringify(over.result.folios)}`);
+    if (!(over.result.leftOver > 0)) fail('900 listings fitted: nothing tested the overset count');
+    if (over.labelled !== over.frames) fail(`${over.labelled} of ${over.frames} frames labelled`);
+    const pageBytes = {};
+    for (const f of folios) pageBytes[f] = await readFile(out, pageName(f));
+    const res = await step('place: check-in refuses the overset', () => splitAll());
+    if (res) {
+      report.placeOverSplit = { liners: res.liners, pages: Object.keys(res.pages) };
+      if (res.liners.overset !== over.result.leftOver) fail(`placement counted ${over.result.leftOver} left over, the split ${res.liners.overset}`);
+      if (Object.keys(res.pages).length) fail('the overset liners were split');
+      for (const f of folios) if (!sameBytes(pageBytes[f], await readFile(out, pageName(f)))) fail(`${f} changed although the split refused`);
+    }
+  }
+
+  // 3. Enough classifieds: cut and split, every line where it was.
+  await writeFile(out, runName, runBytes);
+  let before = null;
+  const fit = await step('place: classifieds that fit', async () => {
+    const { d, info } = await placeLiners(260, 0);
+    try { before = measure(d, folioOf); } finally { await close(d); }
+    return info;
+  });
+  report.placeFit = fit;
+  if (!fit) return;
+  if (fit.result.leftOver) fail(`260 listings did not fit: ${fit.result.leftOver} left over`);
+  if (fit.bordered !== fit.featured) fail(`${fit.featured} featured listings, ${fit.bordered} bordered`);
+  if (!fit.featuredSpacingPt || fit.featuredSpacingPt[0] !== 6 || fit.featuredSpacingPt[1] !== 3 || fit.featuredSpacingPt[2] !== 3) {
+    fail(`featured spacing ${JSON.stringify(fit.featuredSpacingPt)}, expected 6pt before, 3pt inset, 3pt rule`);
+  }
+  const cut = await step('place: cut and split', () => splitAll());
+  if (!cut) return;
+  report.placeCut = { threadsAcross: cut.threadsAcross, liners: cut.liners, pages: Object.keys(cut.pages) };
+  if (cut.threadsAcross.length) fail(`the placed liner story was refused: ${cut.threadsAcross}`);
+  const after = {};
+  for (const f of folios) {
+    const d = openHidden(await out.getEntry(pageName(f)));
+    try { Object.assign(after, measure(d, () => f)); } finally { await close(d); }
+  }
+  report.placeTexts = comparePageTexts(before, after);
+  // Measured, not required: InDesign does not always set the chain the way
+  // it sets the same text afresh (spread-files.js, cutLinerStory).
+  report.placeLines = compareMeasures(before, after, { strict: false });
+  const used = Object.keys(before).filter((f) => before[f].lines.length);
+  const expect = Object.fromEntries(linerPages.map((f) => [f, { extra: 1 }]));
+  report.placeUsedPages = used;
+  await step('place: judge the pages', () => judgeAll('placePages', expect));
 }
 
 await (async () => {

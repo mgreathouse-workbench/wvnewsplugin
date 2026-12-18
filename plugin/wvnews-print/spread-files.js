@@ -379,7 +379,18 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
   // threaded originals. A listing cut in two keeps how it looked: the first
   // half's last line stays justified, its border stays open at the cut, a
   // hyphen at the cut stays, and the second half starts where the line
-  // would have. → folios where a listing continues onto the next page.
+  // would have.
+  //
+  // A piece is set afresh once it is a story of its own, and InDesign does
+  // not always set a long chain the way it would set the same text afresh:
+  // which composition a chain holds depends on how it was edited (found
+  // 2026-12-18 with Marketplace liners on a copy of YBB; see
+  // DESIGN-spread-documents.md §10.3). Lines can sit a fraction of a point
+  // apart, and a blank line can move into a sliver beside an ad. So a piece
+  // can need more room than its frame showed: that page is reported, so the
+  // split is refused rather than dropping its last lines.
+  // → { continued: folios where a listing continues onto the next page,
+  //     overflowed: folios whose piece does not fit its frame }
   function cutLinerStory(story, frames) {
     const id = host();
     const chars = story.characters;
@@ -399,6 +410,7 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
       return { frame: f, span, startsMid, endsMid, midWord };
     });
     const continued = [];
+    const overflowed = [];
     for (const c of plan) {
       const d = c.frame.duplicate();
       const ds = d.parentStory;
@@ -430,9 +442,12 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
         try { if (first.ruleAbove) first.ruleAbove = false; } catch { /* not set */ }
         try { if (first.dropCapLines) first.dropCapLines = 0; } catch { /* not set */ }
       }
+      let over = false;
+      try { over = !!d.overflows; } catch { over = false; }
+      if (over) { const p = parentPageOf(c.frame); overflowed.push(p ? folioOfPage(p) : ''); }
     }
     for (let k = frames.length - 1; k >= 0; k--) frames[k].remove();
-    return continued.filter(Boolean);
+    return { continued: continued.filter(Boolean), overflowed: overflowed.map((f) => f || 'a page') };
   }
 
   // ── Split ──────────────────────────────────────────────────────────
@@ -549,7 +564,7 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
     }));
   }
 
-  // → { threadsAcross, gutterItems, liners: { overset, doubled, continued }, pages: { [folio]: ArrayBuffer } }
+  // → { threadsAcross, gutterItems, liners: { overset, doubled, continued, overflowed? }, pages: { [folio]: ArrayBuffer } }
   async function splitSpread({ editionId, key, fileName, doc, pages, folios, cutLiners }) {
     const folder = await tempFolder();
     const all = pages.map((p) => p.folio);
@@ -582,7 +597,13 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
         }
         if (overset || doubled.length) return refuse({ liners: { overset, doubled: [...new Set(doubled)], continued: [] } });
         const continued = [];
-        for (const l of found.liners) continued.push(...timed('cut the liners', () => cutLinerStory(l.story, l.frames)));
+        const overflowed = [];
+        for (const l of found.liners) {
+          const cut = timed('cut the liners', () => cutLinerStory(l.story, l.frames));
+          continued.push(...cut.continued);
+          overflowed.push(...cut.overflowed);
+        }
+        if (overflowed.length) return refuse({ liners: { overset: 0, doubled: [], continued: [], overflowed: [...new Set(overflowed)] } });
         const left = timed('look again', () => storiesAcross(work, false).threadsAcross);
         if (left.length) return refuse({ threadsAcross: left });
         liners = { overset: 0, doubled: [], continued: all.filter((f) => continued.includes(f)) };

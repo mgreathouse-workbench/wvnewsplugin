@@ -236,6 +236,17 @@ Every caller that now uses `win.activePage || doc.pages.item(0)` or `activeDocFo
 switches to it. The folio it returns, not InDesign's page name ("3"), is what gets
 recorded as `pageAssignment`.
 
+**Done in step 4.** `pageContext()` in `indesign.js` returns
+`{ doc, page, folio, run, fileName, item }`:
+- `run` is the document's `wvnews.spread` record, or null in a page file;
+- `fileName` is the page's own file (`wv_<ed>_A3.indd`), which is what placement
+  records name;
+- `item` is the selection.
+
+`pageContextOf(doc, item)` gives the same for a given document and an item or a page.
+InDesign has no selection in a document opened without a window, so the InDesign check
+uses it. `activeDocFolio()` and the new `activePageFileName()` read from it.
+
 ### 6.2 Finding a page's window: must change, or work is lost
 
 | Where | Today | In a spread |
@@ -246,7 +257,7 @@ recorded as `pageAssignment`.
 | `findOpenDocByTempPath` (:5498), `bringPageToFront` (:5521), `closeOpenPageDoc` (:5393), `activeDocIsPage` (:5361), `refreshOpenDocs` (pages.js:79), "Open in InDesign" (views/pages.js:50) | Match the folio's file name | Miss the spread window. Add one lookup, `docForFolio(editionId, folio)`, that checks the spread record first. |
 | `ensureFront` (pages.js:159), used by Paginate | Front document isn't A3 → check out and open A3 | Would download a second copy of A3 over its temp file. Must recognise the spread. |
 | `closeForBuild` / `retireSuperseded` (pages.js:270-297) | Close the page's window before a build | Can't find the spread, so a rebuilt page would later be overwritten by the spread's check-in. Guarded per §3.4. |
-| Placement records' `documentName` (budget.js:125, 165) | The page's file name | The spread's name, which `verifyPlacedAssets` can't find after the split. Record the page's own file name instead. |
+| Placement records' `documentName` (budget.js:125, 165) | The page's file name | The spread's name, which `verifyPlacedAssets` can't find after the split. Record the page's own file name instead. **Done in step 4:** the page's file, and `verifyPlacedAssets` counts an open spread as its pages' files. |
 
 ### 6.3 Acting on the right half of the spread
 
@@ -264,6 +275,14 @@ recorded as `pageAssignment`.
 
   In a spread document, search only the page, plus spread items whose `parentPage` is
   that page.
+
+  **Done in step 4** with `itemsOnPage(pc)`, which returns:
+  - the page's items;
+  - the pasteboard items that go with the page: those tagged for it at assembly, or else
+    the ones nearest it.
+
+  In a page file it is the whole spread, as before. Each item is listed once: InDesign lists
+  a page's items on its spread as well, so Refresh Artwork used to visit every well twice.
 - **Take the folio from the document label.** The colour gate (marketplace.js:124) would
   check a colour ad on A3 against A2's colour. Classifieds' printed record
   (marketplace.js:54) and Refresh Artwork's `pageAssignment` (pages.js:385) would record
@@ -303,6 +322,13 @@ the page it is called on, under either origin.
 **Overflow frames also march across the gutter onto the facing page:** `fitOrThread`
 (:906-919), and legals stacking leftwards from the right margin (:1010).
 
+**Since step 4** neither lands on the facing page:
+- **`fitOrThread`** makes no continuation frame that would lie over another page of the
+  spread. The block stops there, overset, and the result says so.
+- **Legals** too wide together for the page are refused before any frame is drawn.
+
+In a page file both behave as before.
+
 **Margins:** the page files are already facing-pages documents, each page on its own side,
 so assembling flips nothing. Margins and columns matched, in the spread and after the
 split, on all five pairs. Every pair has equal left and right margins, so asymmetric
@@ -328,7 +354,9 @@ spread documents, and recheck on other editions' templates (§5.3).
   :3874-4955) never see a spread document.
 - **The heartbeat** is already per folio.
 - **Section headers and jumps** already take the page from the selection. Jumps record
-  InDesign's page name, which should become the folio via `pageContext()`.
+  InDesign's page name, which should become the folio via `pageContext()`. **Step 4:** the
+  placement record names the folio and the page's own file. The turnline still prints
+  InDesign's page name, which a page keeps in a spread.
 
 ---
 
@@ -345,6 +373,13 @@ spread documents, and recheck on other editions' templates (§5.3).
   spread record. The sweep skips spreads.
 - **Structure:** the new module is required only from `app.js`, per the rule in that
   file's header.
+- **The page being worked on** (`tests/page-context.test.js`, step 4):
+  - the selection's page, else the page in view, with its folio and own file;
+  - Publish Ads and Refresh Artwork reach only that page and its pasteboard;
+  - Paginate refuses a spread;
+  - an open spread counts as its pages' files;
+  - Place Classifieds refuses what check-in would refuse;
+  - the Marketplace messages, and the folio placements are recorded under.
 
 **InDesign:** before every release that touches spreads, run `dev/check-spread-files.mjs` on
 copies of a pair and of a whole YBB edition (§8, 3b). It runs the plugin's own
@@ -353,9 +388,17 @@ cases must end OK: every page file identical to its original after a round trip,
 line moved, and every refusal leaving the page files untouched.
 
 ```
-node dev/check-spread-files.mjs --case pair --in <dir> --out <dir> --prefix <name> --folios A2,A3
-node dev/check-spread-files.mjs --case run  --in <dir> --out <dir> --prefix <name> --folios A1,…,A12
+node dev/check-spread-files.mjs --case pair  --in <dir> --out <dir> --prefix <name> --folios A2,A3
+node dev/check-spread-files.mjs --case run   --in <dir> --out <dir> --prefix <name> --folios A1,…,A12
+node dev/check-spread-files.mjs --case place --in <dir> --out <dir> --prefix <name> --folios A1,…,A12
 ```
+
+The `place` case runs the plugin's own placement code from `indesign.js` on the joined
+edition (step 4):
+- each page's context and items;
+- classifieds placed into an unlabelled chain, too many and then enough;
+- obits beside the facing page;
+- legals too wide for their page.
 
 `<in>` holds copies of the page files as `<prefix>-<folio>.indd`. The spikes
 (`dev/spike-spreads.jsx`, `dev/spike-ybb.jsx`) stay as the record of how the method was found.
@@ -401,9 +444,37 @@ node dev/check-spread-files.mjs --case run  --in <dir> --out <dir> --prefix <nam
        above matched as with the spike's method; it saves a copy, an open and an 11-page
        trim per page.
      - **Enums compare as text** (`String(v) === 'LEFT_JUSTIFIED'`), as §5.3 warned.
-4. **`pageContext()`** and the §6.3 call sites, plus the decision-10 refusals for
+4. **Done: `pageContext()`** and the §6.3 call sites, plus the decision-10 refusals for
    Paginate and Place snippet. For YBB, placing liners into the selected frame's story,
    so a chain threaded page to page fills them in turn (§10.1).
+   - **The page an action is about** is `pageContext()` (§6.1): every placement, Publish Ads,
+     Refresh Artwork, jumps and the budget's placement records use it.
+   - **Refusals:**
+     - Paginate refuses a spread or a whole-edition document, as 3a already did from the panel.
+     - Place snippet needs nothing: it only runs inside Build (decision 11).
+   - **Kept off the facing page early** (part of §6.4):
+     - an overflowing block stops at the gutter, overset, and the message says so;
+     - legals too wide for their page are refused before anything is drawn.
+   - **Place Classifieds** in a run fills the selected chain, as §10.1 describes. It also now
+     sets the paid add-ons (bold, featured border, headline size, semibold body). The build
+     always did, but Place Classifieds never had, even in a page file.
+   - **Featured border in inches:** its 3pt insets and 6pt spacing were set as bare numbers,
+     which InDesign reads in the document's units. On the YBB template that is inches. They
+     now carry `pt`. The same fix is needed on `main`, where 0.3.2 has it.
+   - **Tests:** `tests/page-context.test.js`, and one more check-in refusal in
+     `tests/spreads.test.js`. 187 pass.
+   - **InDesign check, 2026-12-18,** the new `place` case on copies of YBB 12-17 A1–A12, with
+     the plugin's own placement code:
+
+     | Check | Result |
+     |---|---|
+     | Page context | Every page of the joined document gave its own folio and page file, from the page or from an item on it. Its items were exactly the page's own and its pasteboard's. InDesign lists a page's items on its spread too, which is why Refresh Artwork used to visit each well twice. |
+     | Classifieds, too many | 900 listings into an unlabelled chain A2–A11, selected on A5. Every frame was labelled and all 225 featured were bordered at 3pt, inset 3pt, 6pt apart. The placement said 508 did not fit, and check-in refused exactly 508, with every page file untouched. |
+     | Classifieds that fit | 260 listings (65 featured) cut and split across A2–A8. Every page kept exactly its text (53,368 characters) and none was overset. 4 pages continue a listing, and the one hyphen at a cut kept. The lines moved a little, as §10.3 explains. |
+     | Obits | 160 obits on A2 stopped at the gutter, overset, in 5 frames, with nothing on A3. |
+     | Legals | Three 4-column notices on A3 were refused before any frame was drawn. |
+
+     The `run` and `pair` cases still pass: 2,684 liner lines, none moved.
 5. **`views/pages.js`** and the Setup switch, with Open All Pages for the papers in
    `ONE_DOCUMENT_SITES` (decision 13).
 6. **Staging test** on YBB as a whole edition and a broadsheet edition's pairs, then the
@@ -444,8 +515,19 @@ document, instead of a frame per page filled in advance.
    InDesign document: A1 alone, A2|A3 … A10|A11 as facing pairs, A12 alone. It's §3.1
    with more pages.
 3. **The designer flows the liners** through the pages as one story, around the ads.
-   Placing them is the Marketplace tab's job, made run-aware in step 4: it flows into the
-   selected frame's story, so a chain threaded page to page fills page after page.
+   Placing them is the Marketplace tab's job, made run-aware in step 4:
+   - the designer draws one frame a page and threads them;
+   - they select any frame of that chain and click **Place Classifieds**;
+   - the listings fill the chain's story, with their banners, photos and paid add-ons;
+   - every frame is labelled `classified-body`, which marks the story for the cut.
+
+   The placement refuses what check-in would refuse:
+   - a frame labelled for something else;
+   - a frame off the pages;
+   - two frames on one page.
+
+   If listings don't fit, it says how many, because check-in refuses them. In a facing
+   pair the story has to stay on one page.
 4. **Check In All Pages** cuts the liner story at each page edge (§10.3), splits the
    document back into its page files and checks each one in, as §3.3 does for a pair.
 
@@ -492,6 +574,36 @@ pages, opened without windows, and closed everything it opened.
 Without step 3 the images differ on the pages where a listing was cut: the last line goes
 ragged, the border closes into a box on both pages, and "ben-" loses its hyphen.
 
+**Found in step 4: the cut sets each page afresh.** The spike and 3b flowed their liners in
+one go, and every line held. Placed by the plugin, with its edits one after another, they
+did not quite. Each page kept exactly its text, but some lines moved after the cut:
+- some lines at the top of a column moved up 0.18pt, from a bold line's ascent to a plain
+  one;
+- on one page, a blank line between listings moved into a 0.2pt sliver beside an ad,
+  bringing the next listing up from the top of one column to the foot of the one before.
+
+The cut didn't cause either. InDesign can hold more than one composition of the same long
+story, depending on how it was edited:
+- toggling a text preference in the joined document moved that blank line into the sliver
+  there too;
+- toggling a frame's column count moved it back;
+- `recompose()` changed nothing.
+
+A piece cut from the story is a new story, which InDesign sets afresh.
+
+What this means:
+- **Text never moves between pages.** The cut keeps each frame's own text.
+- **Lines can move a little within a page,** as they could while the designer worked in the
+  joined document.
+- **A page could need more room than it showed.** If a page's set-afresh text no longer
+  fits its frame, the cut reports that page and check-in is refused with nothing written.
+  Before this, the page would have dropped its last lines. The panel says which page needs
+  a line or two of room.
+
+The `place` check holds this line. It requires every page's text to match exactly and no
+page to be overset, and measures how far lines moved. The `run` check, flowed in one go,
+still requires every line to stay where it was.
+
 **Side finding:** the plugin set the featured border with `paragraphBorderWeight`, which
 InDesign doesn't have, so featured ads printed at 1pt instead of 3pt. Fixed on `main` in
 #40 and released as 0.3.2.
@@ -508,11 +620,14 @@ InDesign doesn't have, so featured ads printed at 1pt instead of 3pt. Fixed on `
 ### 10.5 Not covered yet
 
 - **Real liners.** The spike's listings were made up, and photos and banners were grey
-  boxes. Run 3b on a real YBB with its Marketplace liners before shipping.
+  boxes. Since step 4 the `place` check uses the plugin's own placement, with made-up
+  listings and no photos or banners. Run it on a real YBB with its Marketplace liners
+  before shipping.
 - **Liners recorded as printed.** The build records them per page (`recordBuiltLiners`).
   In a run, which page a listing lands on is only known at the cut, so the cut has to
   report each page's listings. Each listing would have to carry its id in the text for
-  that, which nothing does yet.
+  that, which nothing does yet. Since step 4, Place Classifieds into a chain across pages
+  records the listings as printed for the run with no page.
 - **Two frames threaded on one page** (decision 16). 3b refuses it, naming the page; how
   to cut it has not been tried.
 - **Pages added to the edition while it is open as one document.** The run keeps the

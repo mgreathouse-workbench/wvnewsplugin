@@ -433,9 +433,12 @@ function createPages(ctx) {
   //     that file and returns the bytes. A retry splits into a file an earlier
   //     split already wrote, so the page is replaced whole each time.
   //     → { threadsAcross: [excerpt], gutterItems: [name],
-  //         liners: { overset: listings, doubled: [folio], continued: [folio] },
+  //         liners: { overset: listings, doubled: [folio], continued: [folio],
+  //                   overflowed: [folio] },
   //         pages: { [folio]: ArrayBuffer } }
-  //     No pages when it refuses: threadsAcross, overset or doubled.
+  //     No pages when it refuses: threadsAcross, overset, doubled or
+  //     overflowed (a page's liners need more room once cut than the
+  //     document showed).
   //
   // Both files are named with cloudPageTempName(editionId, key), so
   // bringPageToFront(editionId, 'A2-A3') finds the spread's window.
@@ -652,6 +655,13 @@ function createPages(ctx) {
       throw fail(`${listOf(d)} ${d.length > 1 ? 'have' : 'has'} two liner frames threaded on the page. `
         + `For now a page takes one liner frame, threaded to the next page's. ${nothingSent}`);
     }
+    if ((liners.overflowed || []).length) {
+      const o = liners.overflowed;
+      const many = o.length > 1;
+      throw fail(`The liners on ${listOf(o)} need more room on ${many ? 'pages' : 'a page'} of their own than the ${noun} showed: `
+        + `InDesign sets a cut page's lines afresh, a fraction of a point apart, and splitting now would drop the last of them. `
+        + `Make a line or two of room on ${listOf(o)}, then check in again. ${nothingSent}`);
+    }
 
     // A lock that is gone, found before anything was sent or by the upload
     // itself. The page cannot go in. The spread is given up: what is left
@@ -840,8 +850,10 @@ function createPages(ctx) {
       const r = await id.refreshPlacedAdsOnActivePage(ed.id);
       if (!r.checked) return { kind: 'info', text: 'The active page has no labelled ad wells.' };
       const details = [...(r.details || [])];
-      const folio = safeRead(() => (id.activeDocFolio ? id.activeDocFolio() : id.activePageLabel()));
-      const docName = safeRead(() => id.activeDocument().name);
+      // The page's own folio and file: in a spread, not the spread's name,
+      // and not every ad on it under one folio (§6.3).
+      const folio = r.folio || safeRead(() => (id.activeDocFolio ? id.activeDocFolio() : id.activePageLabel()));
+      const docName = r.fileName || safeRead(() => id.activeDocument().name);
       const seen = new Set();
       let unrecorded = 0;
       for (const s of r.swapped || []) {
