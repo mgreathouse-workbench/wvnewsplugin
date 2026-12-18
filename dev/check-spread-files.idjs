@@ -1,0 +1,785 @@
+// InDesign check of plugin/wvnews-print/spread-files.js: join copies of real
+// page files, split them back, and compare every page file with its original
+// (DESIGN-spread-documents.md §7). Run it with dev/check-spread-files.mjs,
+// which passes the arguments in an app label and waits for the result.
+//
+// It works only in the output folder it is given, on copies, with documents
+// opened without windows, and closes everything it opens. Pages are named for
+// a made-up edition (CHECK_<case>), so nothing it writes can be mistaken for a
+// page the panel has checked out.
+//
+// Cases:
+//   pair  Two facing pages (left, right). Round trip with no edits; then an
+//         item across the gutter, an item on the pasteboard and a story
+//         threaded across the gutter (refused), then unthreaded (split).
+//   run   A whole edition (YBB). Round trip with no edits; then liners flowed
+//         through one frame a page, cut and split, every line measured before
+//         and after; then overset, two frames on one page and a non-liner
+//         thread across pages, each refused with the page files untouched.
+//   place A whole edition (YBB) through the plugin's own placement code
+//         (indesign.js, DESIGN-spread-documents.md step 4): each page's
+//         context and items; classifieds from the Marketplace into an
+//         unlabelled threaded chain, too many (refused at check-in) and then
+//         enough (cut and split, every line measured); obits kept off the
+//         facing page; legals too wide for a page refused before drawing.
+
+const ID = require('indesign');
+const { app, SaveOptions, Justification, TextWrapModes, MeasurementUnits, RulerOrigin } = ID;
+const { storage } = require('uxp');
+const { spreadFiles } = require('../plugin/wvnews-print/spread-files.js');
+
+const ARGS_KEY = 'wvnews.check-spread-files.args';
+const RESULT_KEY = 'wvnews.check-spread-files.result';
+const LINER = 'classified-body';
+const binary = storage.formats.binary;
+const r = (n) => Math.round(n * 1000) / 1000;
+const list = (c) => { if (Array.isArray(c)) return c; const o = []; for (let i = 0; i < c.length; i++) o.push(c.item(i)); return o; };
+const arr = (v) => (Array.isArray(v) ? v : [v]);
+const now = () => Date.now();
+
+const report = { started: new Date().toISOString(), steps: [], failures: [] };
+const opened = [];
+function fail(what) { report.failures.push(what); }
+async function step(name, fn) {
+  const t = now();
+  try { const v = await fn(); report.steps.push({ name, ms: now() - t }); return v; }
+  catch (e) { report.steps.push({ name, ms: now() - t, error: String(e && e.message || e) }); fail(`${name}: ${e && e.message || e}`); return null; }
+}
+
+function cloudPageTempName(editionId, folio) {
+  return `wv_${String(editionId).replace(/[^a-zA-Z0-9_-]/g, '_')}_${String(folio).replace(/[^a-zA-Z0-9_-]/g, '_')}.indd`;
+}
+async function dirAt(path) { return storage.localFileSystem.getEntryWithUrl(`file://${path}`); }
+async function readFile(dir, name) { return (await dir.getEntry(name)).read({ format: binary }); }
+async function writeFile(dir, name, bytes) { const f = await dir.createFile(name, { overwrite: true }); await f.write(bytes, { format: binary }); return f; }
+function sameBytes(a, b) {
+  if (a.byteLength !== b.byteLength) return false;
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+function openHidden(entry) { const d = app.open(entry, false); opened.push(d); return d; }
+// close() finishes later when other documents are open: wait for it.
+async function close(d) {
+  try { if (!d || !d.isValid) return; d.close(SaveOptions.NO); } catch { return; }
+  for (let i = 0; i < 400; i++) { try { if (!d.isValid) return; } catch { return; } await new Promise((res) => setTimeout(res, 25)); }
+}
+async function saveDoc(d) { await d.save(); for (let i = 0; i < 400 && d.modified; i++) await new Promise((res) => setTimeout(res, 25)); }
+function withPoints(doc, fn) {
+  const vp = doc.viewPreferences;
+  const was = [vp.horizontalMeasurementUnits, vp.verticalMeasurementUnits, vp.rulerOrigin];
+  vp.horizontalMeasurementUnits = MeasurementUnits.POINTS; vp.verticalMeasurementUnits = MeasurementUnits.POINTS;
+  vp.rulerOrigin = RulerOrigin.SPREAD_ORIGIN;
+  try { return fn(); } finally { vp.horizontalMeasurementUnits = was[0]; vp.verticalMeasurementUnits = was[1]; vp.rulerOrigin = was[2]; }
+}
+const folioOf = (page) => { try { return page.extractLabel('wvnews.spread.folio') || ''; } catch { return ''; } };
+const pageFor = (doc, folio) => list(doc.pages).find((p) => folioOf(p) === folio);
+const parentPageOf = (it) => { try { return it.parentPage || null; } catch { return null; } };
+
+// ── What a page looks like, to compare a split page with its original ──
+
+function pageRel(page, gb) { const pb = page.bounds; return [r(gb[0] - pb[0]), r(gb[1] - pb[1]), r(gb[2] - pb[0]), r(gb[3] - pb[1])]; }
+function sig(page, it) {
+  const s = [String(it.constructorName)];
+  try { if (it.label) s.push(`lbl=${it.label}`); } catch { /* none */ }
+  try { const a = it.extractLabel('wvnews-asset-id'); if (a) s.push(`asset=${a}`); } catch { /* none */ }
+  try { s.push(`b=${pageRel(page, it.geometricBounds).join(',')}`); } catch { /* none */ }
+  try { s.push(`layer=${it.itemLayer.name}`); } catch { /* none */ }
+  try { if (it.locked) s.push('locked'); } catch { /* none */ }
+  if (String(it.constructorName) === 'TextFrame') {
+    try { s.push(`chars=${it.parentStory.contents.length}`); } catch { /* none */ }
+    try { s.push(`thread=${it.previousTextFrame ? 'p' : '-'}${it.nextTextFrame ? 'n' : '-'}`); } catch { /* none */ }
+  }
+  try { for (const g of list(it.allGraphics)) { let l = null; try { l = g.itemLink; } catch { /* none */ } s.push(`gfx=${l ? l.name : 'embedded'}`); } } catch { /* none */ }
+  try { const t = it.extractLabel('wvnews.spread.pb'); if (t) s.push('PB-TAG-LEFT'); } catch { /* none */ }
+  return s.join(' | ');
+}
+// Items of a page: on it, plus pasteboard items nearest it on its spread.
+function itemsOf(page) {
+  const spread = page.parent, pages = list(spread.pages), out = [];
+  for (const it of list(spread.pageItems)) {
+    const pp = parentPageOf(it);
+    if (pp) { if (pp.id === page.id) out.push(it); continue; }
+    if (pages.length === 1) { out.push(it); continue; }
+    const gb = it.geometricBounds, cx = (gb[1] + gb[3]) / 2, spine = pages[0].bounds[3];
+    if ((page.id === pages[0].id) === (cx < spine)) out.push(it);
+  }
+  return out;
+}
+function pageInfo(page) {
+  const mp = page.marginPreferences, pb = page.bounds;
+  let master = '(none)'; try { if (page.appliedMaster) master = page.appliedMaster.name; } catch { /* none */ }
+  return {
+    side: String(page.side), master, size: [r(pb[2] - pb[0]), r(pb[3] - pb[1])],
+    margins: [r(mp.top), r(mp.bottom), r(mp.left), r(mp.right)], columns: mp.columnCount, gutter: r(mp.columnGutter),
+    sigs: itemsOf(page).map((it) => sig(page, it)).sort(),
+    folioTag: folioOf(page),
+  };
+}
+function docInfo(doc) {
+  return withPoints(doc, () => {
+    const dp = doc.documentPreferences, zp = doc.zeroPoint;
+    const sections = list(doc.sections).map((s) => {
+      const o = {};
+      try { o.start = s.continueNumbering ? 'continue' : s.pageNumberStart; } catch { /* none */ }
+      try { o.prefix = s.sectionPrefix; o.marker = s.marker; o.style = String(s.pageNumberStyle); } catch { /* none */ }
+      return o;
+    });
+    const counts = {};
+    try { counts.paragraphStyles = doc.allParagraphStyles.length; counts.characterStyles = doc.allCharacterStyles.length; } catch { /* none */ }
+    try { counts.objectStyles = doc.allObjectStyles.length; counts.swatches = doc.swatches.length; } catch { /* none */ }
+    try { counts.textVariables = doc.textVariables.length; counts.masters = doc.masterSpreads.length; } catch { /* none */ }
+    return {
+      facingPages: dp.facingPages, spreads: list(doc.spreads).map((s) => s.pages.length),
+      shuffle: list(doc.spreads).map((s) => s.allowPageShuffle),
+      zeroPoint: [r(zp[0]), r(zp[1])], ruler: String(doc.viewPreferences.rulerOrigin),
+      folioLabel: doc.extractLabel('wvnews-folio'), dateLabel: doc.extractLabel('wvnews-edition-date'),
+      sections, counts,
+      layers: list(doc.layers).map((l) => l.name + (l.locked ? '(locked)' : '') + (l.visible ? '' : '(hidden)')),
+      pages: list(doc.pages).map(pageInfo),
+    };
+  });
+}
+// ruler is read inside withPoints, so it always says SPREAD_ORIGIN there: read it outside too.
+function rulerOf(doc) { return String(doc.viewPreferences.rulerOrigin); }
+function compareSigs(a, b) {
+  let i = 0, j = 0; const onlyA = [], onlyB = [];
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { i++; j++; }
+    else if (j >= b.length || (i < a.length && a[i] < b[j])) onlyA.push(a[i++]);
+    else onlyB.push(b[j++]);
+  }
+  return { missing: onlyA.length, extra: onlyB.length, onlyOriginal: onlyA.slice(0, 8), onlyNew: onlyB.slice(0, 8) };
+}
+// Compare a split page file with its original; `expectExtra` items may be new.
+function judge(folio, orig, now_, expect = {}) {
+  const o = orig.pages[0], n = now_.pages[0];
+  const items = compareSigs(o.sigs, n.sigs);
+  const diffs = [];
+  const same = (what, a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) diffs.push(`${what}: ${JSON.stringify(a)} → ${JSON.stringify(b)}`); };
+  same('pages', orig.pages.length, now_.pages.length);
+  same('spreads', orig.spreads, now_.spreads);
+  same('shuffle', orig.shuffle, now_.shuffle);
+  same('facing', orig.facingPages, now_.facingPages);
+  same('zero point', orig.zeroPoint, now_.zeroPoint);
+  same('ruler', orig.rulerOutside, now_.rulerOutside);
+  same('folio label', orig.folioLabel, now_.folioLabel);
+  same('date label', orig.dateLabel, now_.dateLabel);
+  same('sections', orig.sections, now_.sections);
+  same('counts', orig.counts, now_.counts);
+  same('layers', orig.layers, now_.layers);
+  same('side', o.side, n.side);
+  same('master', o.master, n.master);
+  same('size', o.size, n.size);
+  same('margins', o.margins, n.margins);
+  same('columns', [o.columns, o.gutter], [n.columns, n.gutter]);
+  same('page folio tag', '', n.folioTag);
+  const extraOk = expect.extra || 0;
+  if (items.missing) diffs.push(`missing ${items.missing}: ${items.onlyOriginal.join(' ; ')}`);
+  if (items.extra !== extraOk) diffs.push(`extra ${items.extra} (expected ${extraOk}): ${items.onlyNew.join(' ; ')}`);
+  const res = { folio, ok: diffs.length === 0, diffs };
+  if (expect.extra) res.extraItems = items.onlyNew;
+  if (!res.ok) fail(`${folio}: ${diffs.join(' | ')}`);
+  return res;
+}
+
+// ── Liners, as the spike flowed them (dev/spike-ybb.jsx) ──
+
+let seed = 12345;
+const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+const pick = (a) => a[Math.floor(rnd() * a.length)];
+const WORDS = ('call for details clean quiet spacious updated kitchen bath bedroom garage yard fenced deposit '
+  + 'references required no pets smoking utilities included available immediately monthly lease county road '
+  + 'miles from town excellent condition runs great new tires low mileage asking firm best offer must sell '
+  + 'moving sale furniture appliances tools antiques household items rain or shine early birds welcome cash '
+  + 'only experienced drivers wanted full time part time benefits competitive pay apply in person weekdays '
+  + 'between hours licensed insured free estimates senior discount roofing siding gutters painting hauling '
+  + 'tree removal stump grinding lawn care snow plowing firewood seasoned split delivered stacked cord half').split(' ');
+const CATS = ['Announcements', 'Help Wanted', 'Real Estate For Sale', 'Apartments For Rent', 'Houses For Rent',
+  'Vehicles', 'Trucks and SUVs', 'Merchandise', 'Firewood', 'Pets', 'Services', 'Yard Sales', 'Farm Equipment'];
+function sentence() {
+  const n = 4 + Math.floor(rnd() * 9), w = [];
+  for (let i = 0; i < n; i++) w.push(pick(WORDS));
+  const s = w.join(' ');
+  return s.charAt(0).toUpperCase() + s.slice(1) + (rnd() < 0.2 ? '!' : '.');
+}
+function makeLiners(count) {
+  const lines = [], paras = [], perCat = Math.ceil(count / CATS.length);
+  let made = 0;
+  for (let c = 0; c < CATS.length && made < count; c++) {
+    lines.push(CATS[c]); paras.push({ kind: 'header' });
+    for (let k = 0; k < perCat && made < count; k++, made++) {
+      const head = `${pick(WORDS)} ${pick(WORDS)}${rnd() < 0.5 ? ` ${pick(WORDS)}` : ''}`.toUpperCase();
+      const body = [], ns = 1 + Math.floor(rnd() * 5);
+      for (let s = 0; s < ns; s++) body.push(sentence());
+      body.push(`Call 304-${200 + Math.floor(rnd() * 700)}-${1000 + Math.floor(rnd() * 8999)}.`);
+      lines.push(`${head} ${body.join(' ')}`);
+      paras.push({ kind: 'listing', headline: head, featured: made % 4 === 2 });
+    }
+  }
+  return { text: lines.join('\r'), paras };
+}
+// One 5-column liner frame a page, threaded, wrapped around the ads; text
+// trimmed to end about half way down the last page.
+function flowLiners(doc, folios) {
+  return withPoints(doc, () => {
+    const frames = [], wrapped = [];
+    for (const f of folios) {
+      const page = pageFor(doc, f), pb = page.bounds, mp = page.marginPreferences;
+      for (const it of list(page.pageItems)) {
+        if (/^order-\d+/.test(String(it.label))) {
+          const tw = it.textWrapPreferences;
+          tw.textWrapMode = TextWrapModes.BOUNDING_BOX_TEXT_WRAP; tw.textWrapOffset = [9, 0, 0, 0];
+          wrapped.push(f);
+        }
+      }
+      const tf = page.textFrames.add({ geometricBounds: [pb[0] + mp.top, pb[1] + mp.left, pb[2] - mp.bottom, pb[3] - mp.right] });
+      tf.label = LINER;
+      tf.textFramePreferences.textColumnCount = 5; tf.textFramePreferences.textColumnGutter = 9;
+      if (frames.length) frames[frames.length - 1].nextTextFrame = tf;
+      frames.push(tf);
+    }
+    const L = makeLiners(460);
+    const story = frames[0].parentStory;
+    story.contents = L.text;
+    const all = story.texts.item(0);
+    try { all.appliedFont = app.fonts.itemByName('Helvetica Neue\tRegular'); } catch { /* default font */ }
+    all.pointSize = 8; all.leading = 8.5; all.firstLineIndent = 0; all.spaceBefore = 0; all.spaceAfter = 0;
+    all.hyphenation = true; all.justification = Justification.LEFT_JUSTIFIED;
+    const P = story.paragraphs;
+    let featured = 0;
+    for (let p = 0; p < L.paras.length && p < P.length; p++) {
+      const spec = L.paras[p], para = P.item(p);
+      if (spec.kind === 'header') {
+        para.justification = Justification.LEFT_ALIGN; para.pointSize = 11; para.leading = 13; para.spaceBefore = 4;
+        try { para.fontStyle = 'Bold'; } catch { /* no bold */ }
+      } else {
+        try { para.characters.itemByRange(0, spec.headline.length - 1).fontStyle = 'Bold'; } catch { /* no bold */ }
+        if (spec.featured) {
+          para.paragraphBorderOn = true;
+          para.paragraphBorderTopLineWeight = 3; para.paragraphBorderBottomLineWeight = 3;
+          para.paragraphBorderLeftLineWeight = 3; para.paragraphBorderRightLineWeight = 3;
+          para.paragraphBorderColor = doc.swatches.itemByName('Black');
+          para.paragraphBorderTopOffset = 3; para.paragraphBorderBottomOffset = 3;
+          para.paragraphBorderLeftOffset = 3; para.paragraphBorderRightOffset = 3;
+          para.spaceBefore = 6; para.spaceAfter = 6;
+          featured++;
+        }
+      }
+    }
+    story.recompose();
+    const last = frames[frames.length - 1];
+    const info = { frames: frames.length, wrapped: wrapped.length, featured, oversetBeforeTrim: !!last.overflows };
+    if (last.characters.length) {
+      const endIdx = last.characters.item(last.characters.length - 1).index;
+      if (story.characters.length - 1 > endIdx) story.characters.itemByRange(endIdx + 1, story.characters.length - 1).remove();
+      const mid = last.characters.item(Math.floor(last.characters.length / 2)).index;
+      const cutAt = story.characters.item(mid).paragraphs.item(0).characters.item(0).index;
+      story.characters.itemByRange(cutAt, story.characters.length - 1).remove();
+      if (story.characters.length && story.characters.item(story.characters.length - 1).contents === '\r') {
+        story.characters.item(story.characters.length - 1).remove();
+      }
+    } else info.note = 'the text did not reach the last liner page';
+    story.recompose();
+    info.overset = !!last.overflows;
+    info.paragraphs = story.paragraphs.length;
+    info.characters = story.characters.length;
+    return info;
+  });
+}
+// Every liner line on each page: baseline, start, end and text, from the page's top-left.
+function measure(doc, folioFor) {
+  return withPoints(doc, () => {
+    const out = {};
+    for (const page of list(doc.pages)) {
+      const folio = folioFor(page), pb = page.bounds, lines = [];
+      const T = list(page.textFrames).filter((t) => String(t.label) === LINER);
+      for (const t of T) {
+        const L = t.lines;
+        if (!L.length) continue;
+        let ys, xs, x2, cs;
+        try { const e = L.everyItem(); ys = arr(e.baseline); xs = arr(e.horizontalOffset); x2 = arr(e.endHorizontalOffset); cs = arr(e.contents); }
+        catch { ys = []; xs = []; x2 = []; cs = []; for (const l of list(L)) { ys.push(l.baseline); xs.push(l.horizontalOffset); x2.push(l.endHorizontalOffset); cs.push(l.contents); } }
+        for (let j = 0; j < ys.length; j++) lines.push([r(ys[j] - pb[0]), r(xs[j] - pb[1]), r(x2[j] - pb[1]), String(cs[j])]);
+      }
+      if (T.length) out[folio] = { lines, frames: T.length, overset: !!T[T.length - 1].overflows };
+    }
+    return out;
+  });
+}
+// strict: fail on any line that moved. The place case passes false: there
+// the joined document's composition depends on how it was edited, so lines
+// are only measured, and comparePageTexts is what must hold.
+function compareMeasures(before, after, { strict = true } = {}) {
+  const res = { linesCompared: 0, linesDiffer: 0, maxDy: 0, maxDx: 0, maxDx2: 0, pages: {} };
+  for (const f of Object.keys(before)) {
+    const b = before[f], a = after[f];
+    if (!a) { res.pages[f] = 'missing'; res.linesDiffer += b.lines.length; continue; }
+    const diffs = [];
+    const n = Math.min(b.lines.length, a.lines.length);
+    for (let i = 0; i < n; i++) {
+      const B = b.lines[i], C = a.lines[i];
+      const dy = Math.abs(B[0] - C[0]), dx = Math.abs(B[1] - C[1]), dx2 = Math.abs(B[2] - C[2]);
+      res.linesCompared++;
+      // On a page's last line the cut changes two things by design: a word
+      // broken at the edge gets a real hyphen, and the paragraph return the
+      // piece ended with goes. Either moves where the line's text ends.
+      const last = i === b.lines.length - 1;
+      const hyphen = last && `${B[3]}-` === C[3];
+      const lostReturn = last && B[3] === `${C[3]}\r`;
+      if (hyphen) res.hyphens = (res.hyphens || 0) + 1;
+      if (lostReturn) res.returnsRemoved = (res.returnsRemoved || 0) + 1;
+      const atCut = hyphen || lostReturn;
+      res.maxDy = Math.max(res.maxDy, dy); res.maxDx = Math.max(res.maxDx, dx);
+      if (!atCut) res.maxDx2 = Math.max(res.maxDx2, dx2);
+      if (dy > 0.01 || dx > 0.01 || (!atCut && dx2 > 0.05) || (!atCut && B[3] !== C[3])) { res.linesDiffer++; if (diffs.length < 4) diffs.push({ line: i, before: B, after: C }); }
+    }
+    if (b.lines.length !== a.lines.length) res.linesDiffer += Math.abs(b.lines.length - a.lines.length);
+    res.pages[f] = { lines: b.lines.length, after: a.lines.length, overset: a.overset, frames: a.frames, diffs };
+  }
+  if (strict && res.linesDiffer) fail(`liner lines moved or changed: ${res.linesDiffer} of ${res.linesCompared}`);
+  return res;
+}
+// Each page's liner text, before the cut and after, the same: what the cut
+// is allowed to change is a hyphen at the cut and the returns it ended on (a
+// page ending on a blank line between listings loses that line). And no
+// page overset.
+function comparePageTexts(before, after) {
+  const res = { pages: {}, differ: [] };
+  const text = (m) => (m ? m.lines.map((l) => l[3]).join('') : '');
+  for (const f of Object.keys(before)) {
+    let b = text(before[f]), a = text(after[f]);
+    if (!after[f]) { res.differ.push(`${f} missing`); continue; }
+    b = b.replace(/\r+$/, ''); a = a.replace(/\r+$/, '');
+    const hyphen = a.endsWith('-') && !b.endsWith('-');
+    if (hyphen) a = a.slice(0, -1);
+    res.pages[f] = { chars: b.length, hyphen, overset: after[f].overset };
+    if (a !== b) {
+      let i = 0; while (i < a.length && a[i] === b[i]) i++;
+      res.differ.push(`${f} at ${i}: “${b.slice(i, i + 30)}” became “${a.slice(i, i + 30)}”`);
+    }
+    if (after[f].overset) res.differ.push(`${f} overset after the cut`);
+  }
+  if (res.differ.length) fail(`page text changed in the cut: ${res.differ.slice(0, 3).join('; ')}`);
+  return res;
+}
+
+// ── The cases ──
+
+async function main(args) {
+  const inDir = await dirAt(args.inDir);
+  const out = await dirAt(args.outDir);
+  const ED = `CHECK_${args.case}`;
+  report.trace = [];
+  const sf = spreadFiles({ host: () => ID, tempFolder: async () => out, cloudPageTempName, trace: (what, ms) => report.trace.push(ms == null ? what : `${what} ${ms}ms`) });
+  const folios = args.folios;
+  const key = `${folios[0]}-${folios[folios.length - 1]}`;
+  const runName = cloudPageTempName(ED, key);
+  const pageName = (f) => cloudPageTempName(ED, f);
+  const pagesArg = () => folios.map((f) => ({ folio: f, fileName: pageName(f) }));
+  report.case = args.case;
+  report.folios = folios;
+
+  const src = {}, orig = {};
+  await step('read the originals', async () => {
+    for (const f of folios) {
+      src[f] = await readFile(inDir, `${args.prefix}-${f}.indd`);
+      // Look at each original as the page file the panel would have downloaded.
+      const d = openHidden(await writeFile(out, `orig-${f}.indd`, src[f]));
+      orig[f] = docInfo(d); orig[f].rulerOutside = rulerOf(d);
+      await close(d);
+    }
+    report.items = Object.fromEntries(folios.map((f) => [f, orig[f].pages[0].sigs.length]));
+  });
+
+  const made = await step('assemble', () => sf.assembleSpread({
+    editionId: ED, key, show: false,
+    pages: folios.map((f) => ({ folio: f, arrayBuffer: src[f] })),
+    facings: args.facings,
+    label: { editionId: ED, key, kind: args.case === 'pair' ? 'pair' : 'edition', folios, facings: args.facings, check: true },
+  }));
+  if (!made) return;
+  report.assembled = { fileName: made.fileName, pages: Object.keys(made.pages) };
+
+  // The run document: layout, labels, and every page's items where they were.
+  const runBytes = await readFile(out, runName);
+  await step('check the run document', async () => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      const info = docInfo(d);
+      const layout = list(d.spreads).map((s) => list(s.pages).map(folioOf));
+      report.runDocument = {
+        layout, ruler: rulerOf(d), folioLabel: info.folioLabel,
+        spreadLabel: JSON.parse(d.extractLabel('wvnews.spread') || 'null'), shuffle: info.shuffle,
+      };
+      if (JSON.stringify(layout) !== JSON.stringify(args.facings)) fail(`layout ${JSON.stringify(layout)}`);
+      if (rulerOf(d) !== 'SPREAD_ORIGIN') fail(`run document ruler ${rulerOf(d)}`);
+      if (info.folioLabel !== '') fail(`run document still says it is ${info.folioLabel}`);
+      const per = {};
+      list(d.pages).forEach((p, i) => {
+        const f = folioOf(p), o = orig[f].pages[0], n = info.pages[i];
+        // Pasteboard tags are expected here; strip them to compare.
+        const c = compareSigs(o.sigs, n.sigs.map((s) => s.replace(' | PB-TAG-LEFT', '')));
+        per[f] = { side: [o.side, n.side], master: [o.master, n.master], missing: c.missing, extra: c.extra };
+        if (o.side !== n.side || o.master !== n.master || c.missing || c.extra) fail(`run document ${f}: ${JSON.stringify(per[f])} ${c.onlyOriginal.concat(c.onlyNew).join(' ; ')}`);
+      });
+      report.runDocument.pages = per;
+    } finally { await close(d); }
+  });
+
+  const splitAll = (extra = {}) => sf.splitSpread({
+    editionId: ED, key, fileName: runName, doc: null, pages: pagesArg(),
+    facings: args.facings, folios, cutLiners: args.case !== 'pair', ...extra,
+  });
+  async function judgeAll(label, expect = {}) {
+    const res = {};
+    for (const f of folios) {
+      const d = openHidden(await out.getEntry(pageName(f)));
+      try { const info = docInfo(d); info.rulerOutside = rulerOf(d); res[f] = judge(f, orig[f], info, expect[f] || {}); }
+      finally { await close(d); }
+    }
+    report[label] = res;
+    return res;
+  }
+
+  // 1. Round trip with no edits.
+  const rt = await step('split, no edits', () => splitAll());
+  if (rt) {
+    report.roundTrip = { threadsAcross: rt.threadsAcross, gutterItems: rt.gutterItems, liners: rt.liners, pages: Object.keys(rt.pages) };
+    if (Object.keys(rt.pages).length !== folios.length) fail(`round trip gave ${Object.keys(rt.pages).length} pages`);
+    for (const f of folios) {
+      const disk = await readFile(out, pageName(f));
+      if (!rt.pages[f] || !sameBytes(disk, rt.pages[f])) fail(`${f}: returned bytes are not the file on disk`);
+    }
+    await step('judge the round trip', () => judgeAll('roundTripPages'));
+  }
+
+  if (args.case === 'pair') await pairEdits({ out, sf, folios, key, runName, runBytes, splitAll, judgeAll });
+  if (args.case === 'run') await runLiners({ out, folios, runName, runBytes, splitAll, judgeAll, pageName, linerPages: args.linerPages });
+  if (args.case === 'place') await placeCase({ out, folios, key, runName, runBytes, splitAll, judgeAll, pageName, linerPages: args.linerPages });
+}
+
+async function pairEdits({ out, folios, runName, runBytes, splitAll, judgeAll }) {
+  const [L, R] = folios;
+  // A box across the gutter, a box on the pasteboard right of R, and a story threaded across the gutter.
+  await writeFile(out, runName, runBytes);
+  await step('pair: edit the spread', async () => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      withPoints(d, () => {
+        const lp = pageFor(d, L), rp = pageFor(d, R), lb = lp.bounds, rb = rp.bounds, sp = lp.parent;
+        const g = lp.rectangles.add({ geometricBounds: [lb[0] + 200, lb[3] - 50, lb[0] + 260, lb[3] + 70] }); g.label = 'check-gutter';
+        const pb = sp.rectangles.add({ geometricBounds: [rb[0] + 100, rb[3] + 40, rb[0] + 160, rb[3] + 120] }); pb.label = 'check-pasteboard-right';
+        const t1 = lp.textFrames.add({ geometricBounds: [lb[0] + 400, lb[1] + 100, lb[0] + 440, lb[1] + 300] });
+        const t2 = rp.textFrames.add({ geometricBounds: [rb[0] + 400, rb[1] + 100, rb[0] + 440, rb[1] + 300] });
+        t1.label = 'check-thread-1'; t2.label = 'check-thread-2'; t1.nextTextFrame = t2;
+        t1.parentStory.contents = 'Threaded across the gutter, which a page file cannot hold.';
+      });
+      await saveDoc(d);
+    } finally { await close(d); }
+  });
+  const pageBytes = {};
+  for (const f of folios) pageBytes[f] = await readFile(out, cloudPageTempName(`CHECK_pair`, f));
+  const refused = await step('pair: split refuses a thread across the gutter', () => splitAll());
+  if (refused) {
+    report.threadRefusal = { threadsAcross: refused.threadsAcross, pages: Object.keys(refused.pages) };
+    if (!refused.threadsAcross.length || Object.keys(refused.pages).length) fail('a thread across the gutter was not refused');
+    for (const f of folios) if (!sameBytes(pageBytes[f], await readFile(out, cloudPageTempName('CHECK_pair', f)))) fail(`${f} changed although the split refused`);
+  }
+  // Unthread, then split: the gutter box on both pages, the pasteboard box on R only.
+  await step('pair: unthread', async () => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      const t = list(d.allPageItems).find((it) => it.label === 'check-thread-1');
+      try { t.nextTextFrame = null; } catch { t.nextTextFrame = ID.NothingEnum.NOTHING; }
+      await saveDoc(d);
+    } finally { await close(d); }
+  });
+  const edited = await step('pair: split with edits', () => splitAll());
+  if (edited) {
+    report.editedSplit = { gutterItems: edited.gutterItems, threadsAcross: edited.threadsAcross };
+    if (!edited.gutterItems.some((g) => g.indexOf('check-gutter') === 0)) fail('the gutter box was not reported');
+    const res = await judgeAll('editedPages', { [L]: { extra: 2 }, [R]: { extra: 3 } });
+    const has = (f, l) => (res[f].extraItems || []).some((s) => s.indexOf(`lbl=${l}`) !== -1);
+    for (const [f, l, want] of [[L, 'check-gutter', true], [R, 'check-gutter', true], [L, 'check-pasteboard-right', false],
+      [R, 'check-pasteboard-right', true], [L, 'check-thread-1', true], [R, 'check-thread-2', true], [L, 'check-thread-2', false]]) {
+      if (has(f, l) !== want) fail(`${f} ${want ? 'lacks' : 'has'} ${l}`);
+    }
+  }
+}
+
+async function runLiners({ out, folios, runName, runBytes, splitAll, judgeAll, pageName, linerPages }) {
+  await writeFile(out, runName, runBytes);
+  let before = null;
+  const flowed = await step('run: flow the liners', async () => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      const info = flowLiners(d, linerPages);
+      before = measure(d, folioOf);
+      await saveDoc(d);
+      return info;
+    } finally { await close(d); }
+  });
+  report.flow = flowed;
+  if (!flowed) return;
+  const flowedBytes = await readFile(out, runName);
+
+  const cut = await step('run: cut and split', () => splitAll());
+  if (cut) {
+    report.cutSplit = { threadsAcross: cut.threadsAcross, liners: cut.liners, gutterItems: cut.gutterItems, pages: Object.keys(cut.pages) };
+    if (cut.threadsAcross.length) fail(`the liner story was refused: ${cut.threadsAcross}`);
+    // The run document on disk is untouched: the cut happens in a copy.
+    if (!sameBytes(flowedBytes, await readFile(out, runName))) fail('the split changed the run document');
+    const after = {};
+    for (const f of folios) {
+      const d = openHidden(await out.getEntry(pageName(f)));
+      try { Object.assign(after, measure(d, () => f)); } finally { await close(d); }
+    }
+    report.lines = compareMeasures(before, after);
+    const expect = Object.fromEntries(linerPages.map((f) => [f, { extra: 1 }]));
+    await step('run: judge the pages', () => judgeAll('linerPages', expect));
+  }
+
+  // Refusals: each leaves every page file as it was.
+  const pageBytes = {};
+  for (const f of folios) pageBytes[f] = await readFile(out, pageName(f));
+  async function refusal(name, edit, check) {
+    await writeFile(out, runName, flowedBytes);
+    await step(`run: ${name}`, async () => {
+      const d = openHidden(await out.getEntry(runName));
+      try { withPoints(d, () => edit(d)); await saveDoc(d); } finally { await close(d); }
+      const res = await splitAll();
+      report[`refuse_${name}`] = { threadsAcross: res.threadsAcross, liners: res.liners, pages: Object.keys(res.pages) };
+      if (!check(res) || Object.keys(res.pages).length) fail(`${name} was not refused: ${JSON.stringify(report[`refuse_${name}`])}`);
+      for (const f of folios) if (!sameBytes(pageBytes[f], await readFile(out, pageName(f)))) fail(`${f} changed although ${name} was refused`);
+    });
+  }
+  const lastFrame = (d) => list(pageFor(d, linerPages[linerPages.length - 1]).textFrames).find((t) => t.label === LINER);
+  await refusal('overset', (d) => {
+    const t = lastFrame(d);
+    t.parentStory.insertionPoints.item(t.parentStory.insertionPoints.length - 1).contents = `\r${'EXTRA LISTING one more. '.repeat(40)}\r${'ANOTHER listing. '.repeat(40)}`.repeat(30);
+  }, (res) => res.liners.overset >= 2);
+  await refusal('doubled', (d) => {
+    const page = pageFor(d, linerPages[3]);
+    const t = list(page.textFrames).find((x) => x.label === LINER);
+    const gb = t.geometricBounds;
+    t.geometricBounds = [gb[0], gb[1], (gb[0] + gb[2]) / 2, gb[3]];
+    const t2 = page.textFrames.add({ geometricBounds: [(gb[0] + gb[2]) / 2 + 6, gb[1], gb[2], gb[3]] });
+    t2.label = LINER;
+    // Linking t2 to the frame after t puts it into the chain: t → t2 → next.
+    t2.nextTextFrame = t.nextTextFrame;
+  }, (res) => JSON.stringify(res.liners.doubled) === JSON.stringify([linerPages[3]]));
+  await refusal('thread', (d) => {
+    const a = pageFor(d, folios[0]), b = pageFor(d, folios[folios.length - 1]), ab = a.bounds, bb = b.bounds;
+    const t1 = a.textFrames.add({ geometricBounds: [ab[0] + 20, ab[1] + 20, ab[0] + 60, ab[1] + 200] });
+    const t2 = b.textFrames.add({ geometricBounds: [bb[0] + 20, bb[1] + 20, bb[0] + 60, bb[1] + 200] });
+    t1.nextTextFrame = t2; t1.parentStory.contents = 'Garage sale Saturday, threaded from the front to the back page.';
+  }, (res) => res.threadsAcross.length === 1 && res.threadsAcross[0].indexOf('Garage sale') === 0);
+}
+
+// ── The plugin's own placement on the run document (step 4) ──
+
+// Listings shaped like the Marketplace feed: every fourth featured, every
+// seventh of the rest bold.
+function feedListings(count) {
+  const out = [], perCat = Math.ceil(count / CATS.length);
+  let made = 0;
+  for (let c = 0; c < CATS.length && made < count; c++) {
+    for (let k = 0; k < perCat && made < count; k++, made++) {
+      const headline = `${pick(WORDS)} ${pick(WORDS)}${rnd() < 0.5 ? ` ${pick(WORDS)}` : ''}`.toUpperCase();
+      const body = [], ns = 1 + Math.floor(rnd() * 5);
+      for (let s = 0; s < ns; s++) body.push(sentence());
+      body.push(`Call 304-${200 + Math.floor(rnd() * 700)}-${1000 + Math.floor(rnd() * 8999)}.`);
+      const featured = made % 4 === 2;
+      out.push({ id: `check-${made}`, category: CATS[c], headline, text: body.join(' '), featured, bold: !featured && made % 7 === 3 });
+    }
+  }
+  return out;
+}
+function feedObits(count) {
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const body = [];
+    for (let s = 0; s < 6; s++) body.push(sentence());
+    out.push({ id: `obit-${i}`, name: `${pick(WORDS)} ${pick(WORDS)}`.toUpperCase(), city: 'Clarksburg', text: body.join(' '), funeral: 'Services Saturday.' });
+  }
+  return out;
+}
+// One 5-column frame a page, threaded and unlabelled, as a designer draws
+// them; the ads get a text wrap as in flowLiners.
+function chainFrames(doc, folios) {
+  return withPoints(doc, () => {
+    const frames = [];
+    for (const f of folios) {
+      const page = pageFor(doc, f), pb = page.bounds, mp = page.marginPreferences;
+      for (const it of list(page.pageItems)) {
+        if (/^order-\d+/.test(String(it.label))) {
+          const tw = it.textWrapPreferences;
+          tw.textWrapMode = TextWrapModes.BOUNDING_BOX_TEXT_WRAP; tw.textWrapOffset = [9, 0, 0, 0];
+        }
+      }
+      const tf = page.textFrames.add({ geometricBounds: [pb[0] + mp.top, pb[1] + mp.left, pb[2] - mp.bottom, pb[3] - mp.right] });
+      tf.textFramePreferences.textColumnCount = 5; tf.textFramePreferences.textColumnGutter = 9;
+      if (frames.length) frames[frames.length - 1].nextTextFrame = tf;
+      frames.push(tf);
+    }
+    return frames;
+  });
+}
+const isTopLevel = (it) => { try { return String(it.parent).indexOf('[object Spread]') === 0; } catch { return false; } };
+
+async function placeCase({ out, folios, key, runName, runBytes, splitAll, judgeAll, pageName, linerPages }) {
+  // Loaded here only: the other cases check spread-files.js on its own.
+  const id = require('../plugin/wvnews-print/indesign.js');
+
+  // 1. Each page's context and items; obits and legals beside a facing page.
+  await writeFile(out, runName, runBytes);
+  await step('place: each page\'s context and items', async () => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      const res = {};
+      for (const f of folios) {
+        const page = pageFor(d, f);
+        const pc = id.pageContextOf(d, page);
+        const top = list(page.pageItems)[0] || null;
+        const byItem = top ? id.pageContextOf(d, top).folio : f;
+        const mine = id.itemsOnPage(pc).filter(isTopLevel).map((it) => it.id).sort();
+        const want = itemsOf(page).map((it) => it.id).sort();
+        res[f] = { folio: pc.folio, file: pc.fileName, byItem, items: mine.length };
+        if (pc.folio !== f || byItem !== f) fail(`${f}: context says ${pc.folio}, by an item ${byItem}`);
+        if (pc.fileName !== pageName(f)) fail(`${f}: file ${pc.fileName}`);
+        if (!pc.run || pc.run.key !== key) fail(`${f}: no run record`);
+        if (JSON.stringify(mine) !== JSON.stringify(want)) fail(`${f}: items ${mine.length}, expected ${want.length}`);
+      }
+      // Does a spread list its pages' items too? (Refresh Artwork used to count them twice.)
+      const sp = pageFor(d, linerPages[0]).parent;
+      const onPages = new Set(list(sp.pages).flatMap((p) => list(p.allPageItems).map((it) => it.id)));
+      report.spreadListsPageItems = list(sp.allPageItems).filter((it) => onPages.has(it.id)).length;
+      report.contexts = res;
+    } finally { await close(d); }
+  });
+
+  await step('place: obits and legals stay off the facing page', async () => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      const [L, R] = [linerPages[0], linerPages[1]];          // A2|A3
+      const lp = pageFor(d, L), rp = pageFor(d, R);
+      const count = () => ({ [L]: list(lp.allPageItems).length, [R]: list(rp.allPageItems).length });
+      const before = count();
+      let refused = '';
+      try { await id.placeMarketplaceBlockAt(id.pageContextOf(d, rp), 'legals', [1, 2, 3].map((i) => ({ id: `legal-${i}`, columnCount: 4, text: `Legal notice ${i}.` }))); }
+      catch (e) { refused = e.message; }
+      if (!/too wide together for/.test(refused)) fail(`legals across the gutter: ${refused || 'placed'}`);
+      if (JSON.stringify(count()) !== JSON.stringify(before)) fail(`refused legals drew something: ${JSON.stringify(count())}`);
+      const frameIds = () => new Set(list(lp.parent.allPageItems).filter((it) => String(it) === '[object TextFrame]').map((it) => it.id));
+      const had = frameIds();
+      const r = await id.placeMarketplaceBlockAt(id.pageContextOf(d, lp), 'obits', feedObits(160));
+      const after = count();
+      const xs = withPoints(d, () => {
+        const rb = rp.bounds;
+        const added = list(lp.parent.allPageItems).filter((it) => String(it) === '[object TextFrame]' && !had.has(it.id));
+        return { frames: added.length, onFacing: added.filter((t) => { const gb = t.geometricBounds; return gb[3] > rb[1] && gb[1] < rb[3]; }).length };
+      });
+      report.obits = { result: r, frames: xs.frames, onFacing: xs.onFacing, items: after, legalsRefused: refused };
+      if (!r.overset) fail('the obits fitted on one page, so nothing tested the gutter: use more');
+      if (xs.onFacing) fail(`${xs.onFacing} obit frames on ${R}`);
+      if (after[R] !== before[R]) fail(`${R} gained items: ${before[R]} → ${after[R]}`);
+    } finally { await close(d); }
+  });
+
+  // 2. Too many classifieds: placed, counted, and refused at check-in.
+  const placeLiners = async (count, select) => {
+    const d = openHidden(await out.getEntry(runName));
+    try {
+      const frames = chainFrames(d, linerPages);
+      const pc = id.pageContextOf(d, frames[select]);
+      if (pc.folio !== linerPages[select]) fail(`the selected frame's page is ${pc.folio}`);
+      const items = feedListings(count);
+      const r = await id.placeMarketplaceBlockAt(pc, 'classifieds', items, null, null);
+      const story = frames[0].parentStory;
+      const paras = list(story.paragraphs);
+      const bordered = paras.filter((p) => { try { return p.paragraphBorderOn === true; } catch { return false; } });
+      const spacing = bordered.length ? withPoints(d, () => [bordered[0].spaceBefore, bordered[0].paragraphBorderTopOffset, bordered[0].paragraphBorderTopLineWeight]) : null;
+      const info = {
+        result: r, listings: items.length, featured: items.filter((i) => i.featured).length, bordered: bordered.length,
+        featuredSpacingPt: spacing, labelled: frames.filter((t) => t.label === LINER).length, frames: frames.length,
+      };
+      await saveDoc(d);
+      return { d, info };
+    } catch (e) { await close(d); throw e; }
+  };
+  await writeFile(out, runName, runBytes);
+  const over = await step('place: too many classifieds', async () => {
+    const { d, info } = await placeLiners(900, 3);
+    await close(d);
+    return info;
+  });
+  report.placeOver = over;
+  if (over) {
+    if (!over.result.chain || JSON.stringify(over.result.folios) !== JSON.stringify(linerPages)) fail(`chain ${JSON.stringify(over.result.folios)}`);
+    if (!(over.result.leftOver > 0)) fail('900 listings fitted: nothing tested the overset count');
+    if (over.labelled !== over.frames) fail(`${over.labelled} of ${over.frames} frames labelled`);
+    const pageBytes = {};
+    for (const f of folios) pageBytes[f] = await readFile(out, pageName(f));
+    const res = await step('place: check-in refuses the overset', () => splitAll());
+    if (res) {
+      report.placeOverSplit = { liners: res.liners, pages: Object.keys(res.pages) };
+      if (res.liners.overset !== over.result.leftOver) fail(`placement counted ${over.result.leftOver} left over, the split ${res.liners.overset}`);
+      if (Object.keys(res.pages).length) fail('the overset liners were split');
+      for (const f of folios) if (!sameBytes(pageBytes[f], await readFile(out, pageName(f)))) fail(`${f} changed although the split refused`);
+    }
+  }
+
+  // 3. Enough classifieds: cut and split, every line where it was.
+  await writeFile(out, runName, runBytes);
+  let before = null;
+  const fit = await step('place: classifieds that fit', async () => {
+    const { d, info } = await placeLiners(260, 0);
+    try { before = measure(d, folioOf); } finally { await close(d); }
+    return info;
+  });
+  report.placeFit = fit;
+  if (!fit) return;
+  if (fit.result.leftOver) fail(`260 listings did not fit: ${fit.result.leftOver} left over`);
+  if (fit.bordered !== fit.featured) fail(`${fit.featured} featured listings, ${fit.bordered} bordered`);
+  if (!fit.featuredSpacingPt || fit.featuredSpacingPt[0] !== 6 || fit.featuredSpacingPt[1] !== 3 || fit.featuredSpacingPt[2] !== 3) {
+    fail(`featured spacing ${JSON.stringify(fit.featuredSpacingPt)}, expected 6pt before, 3pt inset, 3pt rule`);
+  }
+  const cut = await step('place: cut and split', () => splitAll());
+  if (!cut) return;
+  report.placeCut = { threadsAcross: cut.threadsAcross, liners: cut.liners, pages: Object.keys(cut.pages) };
+  if (cut.threadsAcross.length) fail(`the placed liner story was refused: ${cut.threadsAcross}`);
+  const after = {};
+  for (const f of folios) {
+    const d = openHidden(await out.getEntry(pageName(f)));
+    try { Object.assign(after, measure(d, () => f)); } finally { await close(d); }
+  }
+  report.placeTexts = comparePageTexts(before, after);
+  // Measured, not required: InDesign does not always set the chain the way
+  // it sets the same text afresh (spread-files.js, cutLinerStory).
+  report.placeLines = compareMeasures(before, after, { strict: false });
+  const used = Object.keys(before).filter((f) => before[f].lines.length);
+  const expect = Object.fromEntries(linerPages.map((f) => [f, { extra: 1 }]));
+  report.placeUsedPages = used;
+  await step('place: judge the pages', () => judgeAll('placePages', expect));
+}
+
+await (async () => {
+  let args = null;
+  try {
+    args = JSON.parse(app.extractLabel(ARGS_KEY) || 'null');
+    if (!args) throw new Error(`no arguments in the app label ${ARGS_KEY}`);
+    await main(args);
+  } catch (e) {
+    fail(`fatal: ${e && e.stack || e}`);
+  } finally {
+    for (const d of opened) await close(d);
+    report.finished = new Date().toISOString();
+    report.ok = report.failures.length === 0;
+    let where = '';
+    try {
+      if (args) { const o = await dirAt(args.outDir); const f = await o.createFile(`report-${args.case}.json`, { overwrite: true }); await f.write(JSON.stringify(report, null, 1)); where = f.nativePath; }
+    } catch (e) { report.failures.push(`report not written: ${e}`); }
+    app.insertLabel(RESULT_KEY, JSON.stringify({ ok: report.ok, failures: report.failures.slice(0, 20), steps: report.steps, report: where }));
+  }
+})();

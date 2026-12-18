@@ -1,0 +1,620 @@
+// Spreads in the Pages feature: opening a facing pair as one document, checking
+// it back in as two pages, and every single-page path refusing a spread's page
+// (DESIGN-spread-documents.md §3 and §7). Then the same for a whole YBB edition
+// as one document (§10). InDesign is faked: assembleSpread and splitSpread are
+// the interface indesign.js has to provide.
+//
+//   npm test
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { createPages } = require('../plugin/wvnews-print/features/pages.js');
+const { fail } = require('../plugin/wvnews-print/ui/actions.js');
+const fmt = require('../plugin/wvnews-print/ui/format.js');
+const spreadPairs = require('../plugin/wvnews-print/spread-pairs.js');
+
+const ED = 'EXT_121826';
+const ED_EXT = ED;
+// A 4-page section: A2|A3 is its centre spread, the one a newspaper opens.
+const FOLIOS_EXT = ['A1', 'A2', 'A3', 'A4'];
+const later = () => new Date(Date.now() + 60 * 60000).toISOString();
+const brian = () => ({ displayName: 'Brian', expiresAt: later() });
+const bytesOf = (n) => ({ byteLength: n });
+
+// One panel with fakes for the API and InDesign. `calls` records what reached
+// either, in order, so the tests can say what happened and what did not.
+function world(t, opts = {}) {
+  const calls = [];
+  const locks = { ...(opts.locks || {}) };        // folio → someone else's lock
+  const ED = opts.editionId || ED_EXT;
+  const FOLIOS = opts.folios || FOLIOS_EXT;
+  const versions = { ...(opts.versions || { A1: 3, A2: 6, A3: 4, A4: 2, A5: 2, A6: 5 }) };
+  const open = new Set(opts.openDocs || []);      // file names with a window
+  const persist = opts.persist || {};
+  const store = {
+    state: {
+      edition: { id: ED, siteId: opts.siteId || 'exponent-telegram', pages: FOLIOS.map((folio) => ({ folio })) },
+      checkouts: persist.checkouts || {},
+      spreads: persist.spreads || {},
+      pageFiles: {},
+      autoCheckin: true,
+    },
+    set(patch) { Object.assign(this.state, patch); },
+  };
+  const err = (status, msg, lock) => Object.assign(new Error(msg), { statusCode: status, lock: lock || null });
+  const hooks = opts.hooks || {};
+
+  const api = {
+    async listEditionPages() {
+      calls.push('list');
+      return FOLIOS.map((folio) => ({ folio, currentVersion: versions[folio], lock: locks[folio] || null }));
+    },
+    async checkoutPage({ folio }) {
+      calls.push(`checkout ${folio}`);
+      if (hooks.checkout) hooks.checkout(folio, locks);
+      if (locks[folio]) throw err(423, 'Page is checked out', locks[folio]);
+      return {
+        downloadUrl: `https://x/${folio}`,
+        page: { folio, currentVersion: versions[folio], lock: { email: 'me', expiresAt: later() } },
+      };
+    },
+    async fetchPageBinary(url) {
+      const folio = url.split('/').pop();
+      calls.push(`download ${folio}`);
+      return bytesOf(1000 + versions[folio]);
+    },
+    async heartbeatPage({ folio }) {
+      calls.push(`heartbeat ${folio}`);
+      if (hooks.heartbeat) hooks.heartbeat(folio);
+      return { page: { folio, lock: { email: 'me', expiresAt: later() } } };
+    },
+    async checkinPage({ folio, bytes, note }) {
+      calls.push(`checkin ${folio}`);
+      if (hooks.checkin) hooks.checkin(folio, { bytes, note });
+      versions[folio] += 1;
+      return { page: { folio, currentVersion: versions[folio], lock: null } };
+    },
+  };
+
+  const id = {
+    async openDownloadedPage({ folio, arrayBuffer }) {
+      calls.push(`open ${folio}`);
+      const fileName = fmt.pageFileName(ED, folio);
+      open.add(fileName);
+      return { doc: { name: fileName }, tempPath: `/tmp/${fileName}`, fileName, bytes: arrayBuffer.byteLength };
+    },
+    async createBlankPage({ folio }) {
+      calls.push(`blank ${folio}`);
+      const fileName = fmt.pageFileName(ED, folio);
+      return { doc: {}, tempPath: `/tmp/${fileName}`, fileName, bytes: null };
+    },
+    async assembleSpread(args) {
+      calls.push(`assemble ${args.key}`);
+      if (hooks.assemble) hooks.assemble(args);
+      const fileName = fmt.pageFileName(ED, args.key);
+      open.add(fileName);
+      const page = (p) => {
+        const name = fmt.pageFileName(ED, p.folio);
+        return { tempPath: `/tmp/${name}`, fileName: name, bytes: p.arrayBuffer.byteLength };
+      };
+      return { tempPath: `/tmp/${fileName}`, fileName, pages: Object.fromEntries(args.pages.map((p) => [p.folio, page(p)])) };
+    },
+    async splitSpread(args) {
+      calls.push(`split ${args.key} ${args.folios.join('+')}`);
+      if (hooks.split) return hooks.split(args);
+      return {
+        threadsAcross: [],
+        gutterItems: ['Rectangle “double truck photo”'],
+        pages: Object.fromEntries(args.folios.map((f) => [f, bytesOf(5000)])),
+      };
+    },
+    findOpenDocByTempPath(tempPath) {
+      const name = String(tempPath || '').split('/').pop();
+      return open.has(name) ? { name } : null;
+    },
+    bringPageToFront(editionId, ref) {
+      calls.push(`front ${ref}`);
+      return open.has(fmt.pageFileName(editionId, ref));
+    },
+    async closePageDoc(doc) { calls.push(`close ${doc.name}`); open.delete(doc.name); },
+    openDocumentNames: () => [...open],
+    activeDocument: () => ({ name: [...open][0] || '' }),
+    activeDocIsPage: () => ({ ok: false }),
+    async readPageBytes(fileName) { calls.push(`read ${fileName}`); return bytesOf(7777); },
+    async saveAndReadPageBytes({ fileName }) { calls.push(`save ${fileName}`); return bytesOf(8888); },
+    closeOpenPageDoc: () => ({ found: 0, closed: 0 }),
+    async buildEditionPages() { calls.push('build'); return { results: [] }; },
+  };
+
+  const ctx = {
+    store,
+    run: (label, fn) => fn({ progress() {} }),
+    api, id, fmt, persist, fail, spreadPairs,
+    host: { hostname: () => 'mac' },
+    editions: { refreshCurrent: async () => store.state.edition },
+  };
+  const pages = createPages(ctx);
+  t.after(() => pages.stopTimers());
+  return { pages, calls, store, persist, locks, open };
+}
+
+// A2–A3 opened as a spread, with the calls that took cleared.
+async function withSpread(t, opts) {
+  const w = world(t, opts);
+  await w.pages.openSpread('A2');
+  w.calls.length = 0;
+  return w;
+}
+
+// ── Open Spread ────────────────────────────────────────────────────────
+
+test('Open Spread looks first, locks left then right, and records both pages and the spread', async (t) => {
+  const { pages, calls, store, persist } = world(t);
+  const r = await pages.openSpread('A2');
+  assert.equal(r, 'A2–A3 is open in InDesign as one spread.');
+  assert.deepEqual(calls, ['list', 'checkout A2', 'checkout A3', 'download A2', 'download A3', 'assemble A2-A3']);
+  for (const f of ['A2', 'A3']) {
+    const co = pages.recordFor(ED, f);
+    assert.equal(co.spread, 'A2-A3');
+    assert.equal(co.fileName, `wv_${ED}_${f}.indd`);
+  }
+  const sp = store.state.spreads[`${ED}::A2-A3`];
+  assert.deepEqual([sp.kind, sp.folios, sp.facings, sp.fileName], ['pair', ['A2', 'A3'], [['A2', 'A3']], `wv_${ED}_A2-A3.indd`]);
+  assert.deepEqual(sp.versions, { A2: 6, A3: 4 });
+  assert.deepEqual(sp.files, { A2: `wv_${ED}_A2.indd`, A3: `wv_${ED}_A3.indd` });
+  assert.equal(persist.spreads, store.state.spreads, 'kept on the global, like the check-outs');
+  assert.equal(persist.checkouts, store.state.checkouts);
+});
+
+test('Open Spread from the right-hand page opens the same pair', async (t) => {
+  const { pages, calls } = world(t);
+  await pages.openSpread('A3');
+  assert.ok(calls.includes('assemble A2-A3'));
+});
+
+test('Open Spread on a page with no partner says so and touches nothing', async (t) => {
+  const { pages, calls } = world(t);
+  await assert.rejects(pages.openSpread('A1'), /A1 has no facing page/);
+  assert.deepEqual(calls, []);
+});
+
+test('a newspaper opens only the centre spread: any other pair is refused, touching nothing', async (t) => {
+  const twelve = Array.from({ length: 12 }, (_, i) => `A${i + 1}`);
+  const { pages, calls } = world(t, { folios: twelve, versions: Object.fromEntries(twelve.map((f) => [f, 2])) });
+  await assert.rejects(pages.openSpread('A2'), /Only the centre pages of a section run as a spread, so A2 opens on its own\./);
+  await assert.rejects(pages.openSpread('A9'), /so A9 opens on its own/);
+  assert.deepEqual(calls, []);
+  assert.equal(await pages.openSpread('A7'), 'A6–A7 is open in InDesign as one spread.');
+  assert.ok(calls.includes('assemble A6-A7'));
+});
+
+test('YBB, made as one document, may still open any facing pair', async (t) => {
+  const { pages, calls } = ybb(t);
+  assert.equal(await pages.openSpread('A2'), 'A2–A3 is open in InDesign as one spread.');
+  assert.ok(calls.includes('assemble A2-A3'));
+});
+
+test('the partner is locked: the free page opens alone, and the locked one is never asked for', async (t) => {
+  const { pages, calls, store } = world(t, { locks: { A3: brian() } });
+  const r = await pages.openSpread('A2');
+  assert.equal(r.kind, 'warning');
+  assert.equal(r.text, 'A3 is open by Brian, so A2 opened on its own.');
+  assert.ok(!calls.includes('checkout A3'));
+  assert.deepEqual(calls, ['list', 'checkout A2', 'download A2', 'open A2']);
+  assert.equal(pages.recordFor(ED, 'A2').spread, undefined);
+  assert.deepEqual(store.state.spreads, {});
+});
+
+test('both pages are locked: nothing is taken', async (t) => {
+  const { pages, calls } = world(t, { locks: { A2: brian(), A3: { email: 'kim@x', expiresAt: later() } } });
+  await assert.rejects(pages.openSpread('A2'), /A2 is open by Brian and A3 by kim@x/);
+  assert.deepEqual(calls, ['list']);
+});
+
+test('a lock taken between the look and the lock (right page): the left page still opens', async (t) => {
+  const { pages, calls, store } = world(t, {
+    hooks: { checkout: (folio, locks) => { if (folio === 'A3') locks.A3 = brian(); } },
+  });
+  const r = await pages.openSpread('A2');
+  assert.equal(r.text, 'A3 was just opened by Brian, so A2 opened on its own.');
+  assert.deepEqual(calls, ['list', 'checkout A2', 'checkout A3', 'download A2', 'open A2']);
+  assert.ok(pages.recordFor(ED, 'A2'));
+  assert.equal(pages.recordFor(ED, 'A3'), null);
+  assert.deepEqual(store.state.spreads, {});
+});
+
+test('a lock taken between the look and the lock (left page): the right page opens instead', async (t) => {
+  const { pages, calls } = world(t, {
+    hooks: { checkout: (folio, locks) => { if (folio === 'A2' && !locks.A2) locks.A2 = brian(); } },
+  });
+  const r = await pages.openSpread('A2');
+  assert.equal(r.text, 'A2 was just opened by Brian, so A3 opened on its own.');
+  assert.deepEqual(calls, ['list', 'checkout A2', 'checkout A3', 'download A3', 'open A3']);
+  assert.ok(pages.recordFor(ED, 'A3'));
+});
+
+test('a spread that cannot be put together opens as two pages, so no lock is left with nothing open', async (t) => {
+  const { pages, calls, store } = world(t, { hooks: { assemble: () => { throw new Error('duplicate failed'); } } });
+  const r = await pages.openSpread('A2');
+  assert.equal(r.text, 'Could not put A2–A3 together (duplicate failed), so A2 and A3 opened on their own.');
+  assert.deepEqual(calls.slice(-2), ['open A2', 'open A3']);
+  assert.equal(calls.filter((c) => c.startsWith('download')).length, 2, 'the downloads are reused, not fetched again');
+  assert.equal(pages.recordFor(ED, 'A2').spread, undefined);
+  assert.equal(pages.recordFor(ED, 'A3').spread, undefined);
+  assert.deepEqual(store.state.spreads, {});
+});
+
+test('a page already open on its own is not pulled into a spread', async (t) => {
+  const { pages, calls } = world(t);
+  await pages.open('A3');
+  calls.length = 0;
+  await assert.rejects(pages.openSpread('A2'), /A3 is already open on its own/);
+  assert.deepEqual(calls, []);
+});
+
+// ── Guards on the single-page paths ────────────────────────────────────
+
+test('Check In on one page of a spread is refused and touches nothing', async (t) => {
+  const { pages, calls, store } = await withSpread(t);
+  assert.equal(pages.checkin('A3'), undefined);
+  assert.equal(store.state.message.text, 'A3 is part of the A2–A3 spread. Check in the spread.');
+  assert.deepEqual(calls, []);
+  assert.ok(pages.recordFor(ED, 'A3'));
+});
+
+test('Open and Show on a spread page bring the spread window forward instead of downloading', async (t) => {
+  const { pages, calls } = await withSpread(t);
+  pages.open('A3');
+  pages.show('A2');
+  assert.deepEqual(calls, ['front A2-A3', 'front A2-A3']);
+});
+
+test('Rebuild, Build Pages and Paginate wait until the spread is checked in', async (t) => {
+  const { pages, calls } = await withSpread(t);
+  await assert.rejects(pages.rebuild('A3'), /A2–A3 is open as a spread\. Check it in first, then rebuild A3\./);
+  await assert.rejects(pages.build(), /A2–A3 is open as a spread\. Check it in first, then build the pages\./);
+  await assert.rejects(pages.ensureFront('A2'), /A2–A3 is open as a spread, and Paginate is not available in a spread yet/);
+  assert.ok(!calls.includes('build'));
+});
+
+test('the close sweep never checks in a spread page, even with its window closed and its file changed', async (t) => {
+  const { pages, calls, open } = await withSpread(t);
+  open.clear();
+  await pages.sweep();
+  assert.ok(!calls.some((c) => c.startsWith('checkin') || c.startsWith('read')), calls.join(', '));
+});
+
+test('a page marked for a spread whose record is missing is still refused, not uploaded', async (t) => {
+  const { pages, calls, store } = await withSpread(t);
+  store.state.spreads = {};
+  assert.equal(pages.checkin('A2'), undefined);
+  assert.match(store.state.message.text, /A2 is part of the A2–A3 spread/);
+  await assert.rejects(pages.checkinAll(), /lost its record of the A2–A3 spread/);
+  assert.ok(!calls.some((c) => c.startsWith('checkin')));
+});
+
+// ── Reload ─────────────────────────────────────────────────────────────
+
+test('a panel reload restores the spread from the global, guards and all', async (t) => {
+  const first = await withSpread(t);
+  // What app.js does on load: the store starts from the global.
+  const again = world(t, { persist: first.persist, openDocs: [`wv_${ED}_A2-A3.indd`] });
+  assert.equal(again.pages.recordFor(ED, 'A2').spread, 'A2-A3');
+  assert.equal(again.pages.spreadsFor(ED).length, 1);
+  assert.equal(again.pages.checkin('A2'), undefined);
+  assert.match(again.store.state.message.text, /Check in the spread/);
+  again.pages.show('A3');
+  assert.deepEqual(again.calls, ['front A2-A3']);
+});
+
+// ── Check In Spread ────────────────────────────────────────────────────
+
+test('Check In Spread splits, checks both locks, then uploads left and then right', async (t) => {
+  const notes = [];
+  const { pages, calls, store, open } = await withSpread(t, { hooks: { checkin: (f, { note }) => notes.push(note) } });
+  const r = await pages.checkinSpread('A3');
+  assert.deepEqual(calls, [
+    'split A2-A3 A2+A3', 'heartbeat A2', 'heartbeat A3', 'checkin A2', 'checkin A3', `close wv_${ED}_A2-A3.indd`,
+  ]);
+  assert.equal(r.text, 'Checked in A2–A3: A2 → v7, A3 → v5.');
+  assert.match(r.details, /double truck photo/);
+  assert.deepEqual(notes, ['Checked in from spread A2–A3', 'Checked in from spread A2–A3']);
+  assert.equal(pages.recordFor(ED, 'A2'), null);
+  assert.equal(pages.recordFor(ED, 'A3'), null);
+  assert.deepEqual(store.state.spreads, {});
+  assert.ok(!open.has(`wv_${ED}_A2-A3.indd`));
+  assert.equal(store.state.pageFiles.A3.currentVersion, 5);
+});
+
+test('Check In Spread with the window closed splits the saved file', async (t) => {
+  let seen;
+  const { pages, open } = await withSpread(t, { hooks: { split: (a) => { seen = a; return { threadsAcross: [], pages: { A2: bytesOf(1), A3: bytesOf(1) } }; } } });
+  open.clear();
+  await pages.checkinSpread('A2');
+  assert.equal(seen.doc, null);
+  assert.equal(seen.fileName, `wv_${ED}_A2-A3.indd`);
+  assert.deepEqual(seen.pages, [{ folio: 'A2', fileName: `wv_${ED}_A2.indd` }, { folio: 'A3', fileName: `wv_${ED}_A3.indd` }]);
+  assert.equal(seen.cutLiners, false, 'a pair never cuts a story');
+});
+
+test('a story threaded across the gutter refuses check-in before any lock is touched', async (t) => {
+  const { pages, calls } = await withSpread(t, {
+    hooks: { split: () => ({ threadsAcross: ['Council votes to'], pages: {} }) },
+  });
+  await assert.rejects(pages.checkinSpread('A2'), (e) => {
+    assert.match(e.message, /A story runs across the gutter between A2 and A3.*Nothing was uploaded/);
+    assert.match(e.details, /Council votes to/);
+    return true;
+  });
+  assert.deepEqual(calls, ['split A2-A3 A2+A3']);
+  assert.equal(pages.recordFor(ED, 'A2').spread, 'A2-A3');
+});
+
+test('a lock found gone before uploading: nothing is uploaded, and the other page is kept with its half', async (t) => {
+  const { pages, calls, store } = await withSpread(t, {
+    hooks: { heartbeat: (f) => { if (f === 'A3') throw Object.assign(new Error('gone'), { statusCode: 423 }); } },
+  });
+  await assert.rejects(pages.checkinSpread('A2'), (e) => {
+    assert.match(e.message, /^Your lock on A3 is gone, so nothing was uploaded\./);
+    assert.match(e.message, /A2 is still checked out to you, now on its own with your changes from the spread: Check In sends it\./);
+    return true;
+  });
+  assert.ok(!calls.some((c) => c.startsWith('checkin')));
+  assert.equal(pages.recordFor(ED, 'A3'), null);
+  const a2 = pages.recordFor(ED, 'A2');
+  assert.equal(a2.spread, undefined);
+  assert.equal(a2.splitFrom, 'A2-A3');
+  assert.deepEqual(store.state.spreads, {});
+
+  // A2 is now an ordinary check-out, which the sweep still leaves alone.
+  calls.length = 0;
+  await pages.sweep();
+  assert.ok(!calls.some((c) => c.startsWith('checkin')));
+  await pages.checkin('A2');
+  assert.deepEqual(calls.filter((c) => c.startsWith('checkin')), ['checkin A2']);
+});
+
+test('the first upload loses its lock: nothing is in, and the right page is kept with its half', async (t) => {
+  const { pages, calls } = await withSpread(t, {
+    hooks: { checkin: (f) => { if (f === 'A2') throw Object.assign(new Error('locked'), { statusCode: 423 }); } },
+  });
+  await assert.rejects(pages.checkinSpread('A2'), /Your lock on A2 is gone, so nothing was uploaded\..*A3 is still checked out to you/);
+  assert.deepEqual(calls.filter((c) => c.startsWith('checkin')), ['checkin A2']);
+  assert.equal(pages.recordFor(ED, 'A3').splitFrom, 'A2-A3');
+});
+
+test('the second upload fails: the message names the page that landed, and Check In again sends only the other', async (t) => {
+  let failA3 = true;
+  const { pages, calls, store } = await withSpread(t, {
+    hooks: { checkin: (f) => { if (f === 'A3' && failA3) throw Object.assign(new Error('HTTP 502'), { statusCode: 502 }); } },
+  });
+  await assert.rejects(pages.checkinSpread('A2'),
+    /A3 did not check in: HTTP 502\. A2 is in as v7\. The spread is still open; check it in again to send A3\.$/);
+  assert.equal(pages.recordFor(ED, 'A2'), null, 'A2 is in, so its lock is gone');
+  assert.equal(pages.recordFor(ED, 'A3').spread, 'A2-A3');
+  assert.deepEqual(store.state.spreads[`${ED}::A2-A3`].landed, { A2: 7 });
+
+  failA3 = false;
+  calls.length = 0;
+  const r = await pages.checkinSpread('A3');
+  assert.deepEqual(calls, ['split A2-A3 A3', 'heartbeat A3', 'checkin A3', `close wv_${ED}_A2-A3.indd`]);
+  assert.equal(r.text, 'Checked in A2–A3: A2 → v7, A3 → v5.');
+  assert.deepEqual(store.state.spreads, {});
+});
+
+test('the second upload loses its lock: the first page is in, and the message says so', async (t) => {
+  const { pages, store } = await withSpread(t, {
+    hooks: { checkin: (f) => { if (f === 'A3') throw Object.assign(new Error('locked'), { statusCode: 423 }); } },
+  });
+  await assert.rejects(pages.checkinSpread('A2'), /Your lock on A3 is gone, so A3 was NOT uploaded\. A2 is in as v7\. A3's changes are only in the spread window/);
+  assert.deepEqual(store.state.checkouts, {});
+  assert.deepEqual(store.state.spreads, {});
+});
+
+test('Check In All sends a spread once, as a spread, alongside single pages', async (t) => {
+  const { pages, calls } = await withSpread(t);
+  await pages.open('A4');
+  calls.length = 0;
+  const r = await pages.checkinAll();
+  assert.deepEqual(calls.filter((c) => /^(split|checkin|save)/.test(c)), [
+    'split A2-A3 A2+A3', 'checkin A2', 'checkin A3', `save wv_${ED}_A4.indd`, 'checkin A4',
+  ]);
+  assert.equal(r.text, 'Checked in 3 pages.');
+  assert.equal(r.details, 'A2 → v7\nA3 → v5\nA4 → v3');
+});
+
+test('a lock broken while the spread is open says what to do with the spread', async (t) => {
+  const { pages, store } = await withSpread(t, {
+    hooks: { heartbeat: (f) => { if (f === 'A3') throw Object.assign(new Error('gone'), { statusCode: 423 }); } },
+  });
+  await pages.heartbeat();
+  assert.match(store.state.message.text, /Your lock on A3 was broken by someone else\. Your copy has NOT been uploaded\. Use File → Save As to keep the A2–A3 spread/);
+  assert.equal(pages.recordFor(ED, 'A3'), null);
+  assert.equal(pages.recordFor(ED, 'A2').spread, 'A2-A3', 'the spread stays until Check In gives it up');
+});
+
+// ── A whole edition as one document (YBB, §10) ─────────────────────────
+
+const YBB = 'YBB_121726';
+// The order Firestore lists them in, by folio as text.
+const YBB_FOLIOS = ['A1', 'A10', 'A11', 'A12', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9'];
+const IN_ORDER = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'A11', 'A12'];
+const ybb = (t, opts = {}) => world(t, {
+  editionId: YBB, folios: YBB_FOLIOS, siteId: 'your-bulletin-board',
+  versions: Object.fromEntries(YBB_FOLIOS.map((f) => [f, 2])), ...opts,
+});
+async function withEdition(t, opts) {
+  const w = ybb(t, opts);
+  await w.pages.openEdition();
+  w.calls.length = 0;
+  return w;
+}
+const gone = () => Object.assign(new Error('gone'), { statusCode: 423 });
+
+test('Open All Pages locks every page in edition order and joins them, facing pages together', async (t) => {
+  let made;
+  const { pages, calls, store } = ybb(t, { hooks: { assemble: (a) => { made = a; } } });
+  const r = await pages.openEdition();
+  assert.equal(r, 'A1–A12 is open in InDesign as one document.');
+  assert.deepEqual(calls, [
+    'list', ...IN_ORDER.map((f) => `checkout ${f}`), ...IN_ORDER.map((f) => `download ${f}`), 'assemble A1-A12',
+  ]);
+  assert.deepEqual(made.pages.map((p) => p.folio), IN_ORDER);
+  assert.deepEqual(made.facings, [['A1'], ['A2', 'A3'], ['A4', 'A5'], ['A6', 'A7'], ['A8', 'A9'], ['A10', 'A11'], ['A12']]);
+  assert.equal(made.label.kind, 'edition');
+  for (const f of IN_ORDER) assert.equal(pages.recordFor(YBB, f).spread, 'A1-A12');
+  const sp = store.state.spreads[`${YBB}::A1-A12`];
+  assert.deepEqual([sp.kind, sp.folios, sp.fileName], ['edition', IN_ORDER, `wv_${YBB}_A1-A12.indd`]);
+});
+
+test('Open All Pages takes nothing while anyone else has a page, and says who', async (t) => {
+  const { pages, calls } = ybb(t, { locks: { A7: brian() } });
+  await assert.rejects(pages.openEdition(), (e) => {
+    assert.match(e.message, /^A1–A12 cannot open as one document while anyone else has a page\. Nothing was locked\.$/);
+    assert.match(e.details, /A7 is open by Brian/);
+    return true;
+  });
+  assert.deepEqual(calls, ['list']);
+});
+
+test('Open All Pages waits for every page to have a file', async (t) => {
+  const { pages, calls } = ybb(t, { versions: { ...Object.fromEntries(YBB_FOLIOS.map((f) => [f, 2])), A5: 0 } });
+  await assert.rejects(pages.openEdition(), /A5 has no file yet, so A1–A12 cannot open as one document\. Build the pages first\./);
+  assert.deepEqual(calls, ['list']);
+});
+
+test('a race lost partway: the pages already locked open on their own, and nothing is joined', async (t) => {
+  const { pages, calls, store } = ybb(t, {
+    hooks: { checkout: (folio, locks) => { if (folio === 'A4') locks.A4 = brian(); } },
+  });
+  const r = await pages.openEdition();
+  assert.equal(r.kind, 'warning');
+  assert.equal(r.text, 'A4 was just opened by Brian, so A1, A2 and A3 opened on their own.');
+  assert.ok(!calls.some((c) => c.startsWith('assemble') || c === 'checkout A5'));
+  for (const f of ['A1', 'A2', 'A3']) assert.equal(pages.recordFor(YBB, f).spread, undefined);
+  assert.deepEqual(store.state.spreads, {});
+});
+
+test('a race lost on the first page: nothing is locked', async (t) => {
+  const { pages, calls } = ybb(t, {
+    hooks: { checkout: (folio, locks) => { if (folio === 'A1') locks.A1 = brian(); } },
+  });
+  await assert.rejects(pages.openEdition(), /^Error: A1 was just opened by Brian, so A1–A12 did not open\. Nothing was locked\.$/);
+  assert.deepEqual(calls, ['list', 'checkout A1']);
+});
+
+test('a page of the document refuses Check In, Rebuild and Build on its own, naming the document', async (t) => {
+  const { pages, calls, store } = await withEdition(t);
+  assert.equal(pages.checkin('A5'), undefined);
+  assert.equal(store.state.message.text, 'A5 is part of the A1–A12 document. Check in the document.');
+  await assert.rejects(pages.rebuild('A5'), /A1–A12 is open as one document\. Check it in first, then rebuild A5\./);
+  await assert.rejects(pages.build(), /A1–A12 is open as one document\. Check it in first, then build the pages\./);
+  pages.open('A9');
+  assert.deepEqual(calls, ['front A1-A12']);
+});
+
+test('a facing pair already open keeps the whole edition from opening', async (t) => {
+  const { pages, calls } = ybb(t);
+  await pages.openSpread('A2');
+  calls.length = 0;
+  await assert.rejects(pages.openEdition(), /A2 and A3 are already open\. Check them in, then open A1–A12 as one document\./);
+  assert.deepEqual(calls, []);
+});
+
+test('Check In cuts the liners, checks every lock, then uploads every page in order', async (t) => {
+  let seen;
+  const notes = [];
+  const { pages, calls, store } = await withEdition(t, {
+    hooks: {
+      checkin: (f, { note }) => notes.push(note),
+      split: (a) => {
+        seen = a;
+        return { threadsAcross: [], liners: { continued: ['A3', 'A7'] }, pages: Object.fromEntries(a.folios.map((f) => [f, bytesOf(9)])) };
+      },
+    },
+  });
+  const r = await pages.checkinSpread('A6');
+  assert.equal(seen.cutLiners, true);
+  assert.deepEqual(seen.folios, IN_ORDER);
+  assert.deepEqual(seen.pages.map((p) => p.folio), IN_ORDER);
+  assert.deepEqual(calls, [
+    `split A1-A12 ${IN_ORDER.join('+')}`, ...IN_ORDER.map((f) => `heartbeat ${f}`), ...IN_ORDER.map((f) => `checkin ${f}`),
+    `close wv_${YBB}_A1-A12.indd`,
+  ]);
+  assert.equal(r.text, `Checked in A1–A12: ${IN_ORDER.map((f) => `${f} → v3`).join(', ')}.`);
+  assert.match(r.details, /A listing continues onto the next page from A3 and A7\./);
+  assert.ok(notes.every((n) => n === 'Checked in from A1–A12 as one document'));
+  assert.deepEqual(store.state.checkouts, {});
+  assert.deepEqual(store.state.spreads, {});
+});
+
+test('liners that do not fit refuse check-in before any lock is touched', async (t) => {
+  const { pages, calls } = await withEdition(t, { hooks: { split: () => ({ threadsAcross: [], liners: { overset: 3 }, pages: {} }) } });
+  await assert.rejects(pages.checkinSpread('A1'),
+    /3 liner listings do not fit in the liner frames, and splitting the document would drop them\. Make room, then check in again\. Nothing was uploaded\./);
+  assert.deepEqual(calls, [`split A1-A12 ${IN_ORDER.join('+')}`]);
+  assert.equal(pages.recordFor(YBB, 'A1').spread, 'A1-A12');
+});
+
+test('two liner frames threaded on one page refuse check-in', async (t) => {
+  const { pages, calls } = await withEdition(t, { hooks: { split: () => ({ threadsAcross: [], liners: { doubled: ['A5'] }, pages: {} }) } });
+  await assert.rejects(pages.checkinSpread('A1'), /A5 has two liner frames threaded on the page\..*Nothing was uploaded\./);
+  assert.equal(calls.length, 1);
+});
+
+test('liners that need more room once cut refuse check-in, naming the page', async (t) => {
+  const { pages, calls } = await withEdition(t, { hooks: { split: () => ({ threadsAcross: [], liners: { overflowed: ['A6'] }, pages: {} }) } });
+  await assert.rejects(pages.checkinSpread('A1'),
+    /The liners on A6 need more room on a page of their own than the document showed: .*Make a line or two of room on A6, then check in again\. Nothing was uploaded\./);
+  assert.equal(calls.length, 1);
+  assert.equal(pages.recordFor(YBB, 'A1').spread, 'A1-A12');
+});
+
+test('any other story across a page edge is still refused', async (t) => {
+  const { pages } = await withEdition(t, { hooks: { split: () => ({ threadsAcross: ['Garage sale Saturday'], pages: {} }) } });
+  await assert.rejects(pages.checkinSpread('A1'), (e) => {
+    assert.match(e.message, /A story runs across a page edge in the A1–A12 document, and only the liners can be cut there\..*Nothing was uploaded\./);
+    assert.match(e.details, /Garage sale Saturday/);
+    return true;
+  });
+});
+
+test('a lock lost before uploading: nothing goes up, and every other page is kept with its part', async (t) => {
+  const { pages, calls, store } = await withEdition(t, { hooks: { heartbeat: (f) => { if (f === 'A7') throw gone(); } } });
+  await assert.rejects(pages.checkinSpread('A1'), (e) => {
+    assert.match(e.message, /^Your lock on A7 is gone, so nothing was uploaded\. A7's changes are only in the document window/);
+    assert.match(e.message, /A1, A2, A3, A4, A5, A6, A8, A9, A10, A11 and A12 are still checked out to you, each on its own with your changes from the document: Check In sends them\.$/);
+    return true;
+  });
+  assert.ok(!calls.some((c) => c.startsWith('checkin')));
+  assert.equal(pages.recordFor(YBB, 'A7'), null);
+  for (const f of IN_ORDER.filter((x) => x !== 'A7')) assert.equal(pages.recordFor(YBB, f).splitFrom, 'A1-A12');
+  assert.deepEqual(store.state.spreads, {});
+});
+
+test('an upload fails partway: Check In again sends only the pages not in yet', async (t) => {
+  let failA6 = true;
+  const { pages, calls, store } = await withEdition(t, {
+    hooks: { checkin: (f) => { if (f === 'A6' && failA6) throw Object.assign(new Error('HTTP 502'), { statusCode: 502 }); } },
+  });
+  await assert.rejects(pages.checkinSpread('A1'),
+    /A6 did not check in: HTTP 502\. A1 is in as v3\. A2 is in as v3\. A3 is in as v3\. A4 is in as v3\. A5 is in as v3\. The document is still open; check it in again to send A6, A7, A8, A9, A10, A11 and A12\.$/);
+  assert.deepEqual(Object.keys(store.state.spreads[`${YBB}::A1-A12`].landed), ['A1', 'A2', 'A3', 'A4', 'A5']);
+  assert.equal(pages.recordFor(YBB, 'A5'), null);
+
+  failA6 = false;
+  calls.length = 0;
+  const rest = IN_ORDER.slice(5);
+  await pages.checkinSpread('A9');
+  assert.deepEqual(calls, [
+    `split A1-A12 ${rest.join('+')}`, ...rest.map((f) => `heartbeat ${f}`), ...rest.map((f) => `checkin ${f}`), `close wv_${YBB}_A1-A12.indd`,
+  ]);
+  assert.deepEqual(store.state.spreads, {});
+});
+
+test('a lock broken while the document is open says what to do with it', async (t) => {
+  const { pages, store } = await withEdition(t, { hooks: { heartbeat: (f) => { if (f === 'A4') throw gone(); } } });
+  await pages.heartbeat();
+  assert.match(store.state.message.text, /Use File → Save As to keep the A1–A12 document, then Check In on it to keep the other pages\./);
+});

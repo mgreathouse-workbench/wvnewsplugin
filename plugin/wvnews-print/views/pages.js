@@ -1,6 +1,13 @@
 // Pages tab: the folio list for the chosen edition. The screen that is open
 // all day, so it leads with what you are holding and keeps every row to one
 // line: folio, snippet, state, actions.
+//
+// Spreads (DESIGN-spread-documents.md §4 and §10.4). With Setup's "Open
+// facing pages as spreads (beta)" on, the two pages of a facing pair sit
+// together and the left one offers Open Spread; a paper made as one document
+// (YBB) offers Open All Pages. A spread or document you hold is one row under
+// Checked out, with Show and Check In, whether the switch is on or not: work
+// that is open is never hidden.
 
 function createPagesView({ html, cx, fmt, ui }) {
   function render(s, d) {
@@ -8,18 +15,20 @@ function createPagesView({ html, cx, fmt, ui }) {
     const pages = (ed.pages || []).slice().sort((a, b) => fmt.compareFolio(a.folio, b.folio));
     const busy = !!s.activity;
     const mine = d.heldFor(ed.id).sort((a, b) => fmt.compareFolio(a.folio, b.folio));
+    const spreads = (d.spreadsFor ? d.spreadsFor(ed.id) : []);
     const noSnippet = pages.filter((p) => !p.snippetId).length;
     const built = ed.status === 'built';
+    const beta = !!s.spreadsBeta;
 
     return html`
       ${!built && pages.length ? buildPrompt(pages.length, busy) : ''}
-      ${mine.length ? checkedOut(s, mine, busy) : ''}
+      ${mine.length ? checkedOut(s, mine, spreads, busy) : ''}
       ${ui.section({
         title: 'Pages',
         count: pages.length,
         actions: s.pageFilesLoading ? html`<span class="muted">Updating…</span>`
-          : ui.action({ label: 'Refresh', action: 'refreshPages', disabled: busy, title: 'Reload locks and versions from the website' }),
-        body: html`<div class="list">${pages.map((p) => pageRow(s, ed, p, busy))}</div>`,
+          : html`${beta && d.oneDocument ? openAll(s, ed, pages, spreads, busy) : ''}${ui.action({ label: 'Refresh', action: 'refreshPages', disabled: busy, title: 'Reload locks and versions from the website' })}`,
+        body: html`<div class="list">${pages.map((p) => pageRow(s, d, ed, p, spreads, busy))}</div>`,
       })}
       ${noSnippet ? html`<div class="callout callout--notice">
           <div class="callout-text"><b>${fmt.plural(noSnippet, 'page')} without a snippet</b> will build from the master only, with no frames for stories or ads.</div>
@@ -38,48 +47,108 @@ function createPagesView({ html, cx, fmt, ui }) {
     </div>`;
   }
 
-  function checkedOut(s, mine, busy) {
+  // Open All Pages: every page joined into one document, for a paper made
+  // that way. Only once every page has a file, and not while it is open.
+  function openAll(s, ed, pages, spreads, busy) {
+    if (!pages.length || spreads.some((sp) => sp.kind === 'edition')) return '';
+    const ready = s.pageFilesLoaded && pages.every((p) => {
+      const file = s.pageFiles[p.folio];
+      return file && Number(file.currentVersion) > 0;
+    });
+    if (!ready) return '';
+    return ui.action({
+      label: 'Open All Pages', action: 'openEdition', disabled: busy, emphasis: true,
+      title: 'Check out every page and open them in InDesign as one document',
+    });
+  }
+
+  // One row a page, except that the pages of a spread are one row: the
+  // spread is what you show and check in.
+  function checkedOut(s, mine, spreads, busy) {
     const openNames = s.openDocs || [];
+    const rows = [];
+    const done = new Set();
+    for (const co of mine) {
+      if (!co.spread) { rows.push(pageHeld(s, co, openNames, busy)); continue; }
+      if (done.has(co.spread)) continue;
+      done.add(co.spread);
+      const theirs = mine.filter((c) => c.spread === co.spread);
+      // A record lost on a reload: its pages are still marked for it.
+      const sp = spreads.find((x) => x.key === co.spread)
+        || { key: co.spread, kind: theirs.length > 2 ? 'edition' : 'pair', fileName: '' };
+      rows.push(spreadHeld(s, sp, theirs, openNames, busy));
+    }
     return ui.section({
       title: 'Checked out',
       count: mine.length,
       actions: mine.length > 1 ? ui.action({ label: 'Check In All', action: 'checkinAll', disabled: busy, emphasis: true }) : null,
       body: html`
-        <div class="list">
-          ${mine.map((co) => {
-            const isOpen = openNames.includes(co.fileName);
-            const mins = fmt.minutesLeft(co.lock && co.lock.expiresAt, s.now);
-            return html`<div class="row">
-              <span class="cell-folio">${co.folio}</span>
-              <span class="cell-main">
-                <span class="row-meta">${isOpen ? 'Open in InDesign' : 'Window closed'} · ${mins} min left</span>
-              </span>
-              <span class="cell-actions">
-                ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: co.folio, disabled: busy, title: 'Bring this page to the front' }) : ''}
-                ${ui.action({ label: 'Check In', action: 'checkin', arg: co.folio, disabled: busy, emphasis: true })}
-              </span>
-            </div>`;
-          })}
-        </div>
+        <div class="list">${rows}</div>
         <div class="row-tools">
           <sp-checkbox size="s" data-change="setAutoCheckin"${s.autoCheckin ? html` checked` : ''}>Check in automatically when I close a page</sp-checkbox>
         </div>`,
     });
   }
 
-  function pageRow(s, ed, p, busy) {
+  function pageHeld(s, co, openNames, busy) {
+    const isOpen = openNames.includes(co.fileName);
+    const mins = fmt.minutesLeft(co.lock && co.lock.expiresAt, s.now);
+    return html`<div class="row">
+      <span class="cell-folio">${co.folio}</span>
+      <span class="cell-main">
+        <span class="row-meta">${isOpen ? 'Open in InDesign' : 'Window closed'} · ${mins} min left</span>
+      </span>
+      <span class="cell-actions">
+        ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: co.folio, disabled: busy, title: 'Bring this page to the front' }) : ''}
+        ${ui.action({ label: 'Check In', action: 'checkin', arg: co.folio, disabled: busy, emphasis: true })}
+      </span>
+    </div>`;
+  }
+
+  // "A2–A3 · Spread · Open in InDesign · 74 min left". The minutes are the
+  // shortest lock of its pages: the spread goes in only with all of them.
+  function spreadHeld(s, sp, cos, openNames, busy) {
+    const label = String(sp.key).replace('-', '–');
+    const isOpen = !!sp.fileName && openNames.includes(sp.fileName);
+    const mins = Math.min(...cos.map((c) => fmt.minutesLeft(c.lock && c.lock.expiresAt, s.now)));
+    const noun = sp.kind === 'edition' ? 'One document' : 'Spread';
+    const what = sp.kind === 'edition' ? 'document' : 'spread';
+    return html`<div class="row">
+      <span class="cell-folio cell-folio--wide">${label}</span>
+      <span class="cell-main">
+        <span class="row-meta">${noun} · ${isOpen ? 'Open in InDesign' : 'Window closed'} · ${mins} min left</span>
+      </span>
+      <span class="cell-actions">
+        ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: sp.key, disabled: busy, title: `Bring the ${what} to the front` }) : ''}
+        ${ui.action({ label: 'Check In', action: 'checkinSpread', arg: sp.key, disabled: busy, emphasis: true, title: `Split the ${what} into its pages and check each one in` })}
+      </span>
+    </div>`;
+  }
+
+  function pageRow(s, d, ed, p, spreads, busy) {
     const file = s.pageFiles[p.folio];
     const lock = file && file.lock;
     const co = (s.checkouts || {})[`${ed.id}::${p.folio}`];
     const lockLive = lock && !lock.expired && fmt.minutesLeft(lock.expiresAt, s.now) > 0;
     const mineHeld = !!co;
     const theirs = lockLive && !mineHeld;
+    // Held as part of a spread: Show brings the spread forward, and the
+    // spread is checked in from its row above, never this page alone.
+    const inSpread = mineHeld && co.spread ? String(co.spread).replace('-', '–') : '';
+    const inNoun = inSpread ? spreadNounOf(s, ed, spreads, co.spread) : '';
+
+    // The pair this row may open as a spread with, when the switch is on: in
+    // a newspaper only a section's centre spread (decision 17). The pages sit
+    // together, and the left one offers Open Spread.
+    const pair = s.spreadsBeta && d.pairOf ? d.pairOf(p.folio) : null;
+    const isLeft = !!pair && pair.left === p.folio;
 
     let state;
     // "No file" only once the list has actually loaded — a failed or pending
     // load is not evidence that 38 pages are missing their files.
     if (!file && s.pageFilesLoaded) state = ui.badge('No file', 'negative', 'This page has no file on the website, so it cannot be opened or built. Re-save the plan in Setup.');
     else if (!file) state = ui.badge('…', 'neutral', 'Loading page status');
+    else if (inSpread) state = ui.badge('You', 'accent', `Open in the ${inSpread} ${inNoun} · ${fmt.minutesLeft(co.lock && co.lock.expiresAt, s.now)} min left`);
     else if (mineHeld) state = ui.badge('You', 'accent', `Checked out to you · ${fmt.minutesLeft(co.lock && co.lock.expiresAt, s.now)} min left`);
     else if (theirs) state = ui.light((lock.displayName || lock.email || 'Locked').split(' ')[0], 'notice', `Open by ${lock.displayName || lock.email || 'someone else'} · ${fmt.minutesLeft(lock.expiresAt, s.now)} min left`);
     else if (lock && !lockLive) state = ui.badge(`v${file.currentVersion || 0}`, 'neutral', 'An expired lock is still recorded; opening the page clears it.');
@@ -88,22 +157,45 @@ function createPagesView({ html, cx, fmt, ui }) {
     const snip = p.snippetId ? s.snippetsById[p.snippetId] : null;
     const snipLabel = snip ? snip.name : (p.snippetId ? 'Snippet missing from library' : 'No snippet');
 
-    const primary = mineHeld
-      ? ui.action({ label: 'Check In', action: 'checkin', arg: p.folio, disabled: busy, emphasis: true })
-      : ui.action({
-        label: 'Open', action: 'openPage', arg: p.folio, disabled: busy || !file,
-        title: theirs ? `${lock.displayName || 'Someone'} has this page. If the lock is yours from another session, it will open.` : 'Check out and open in InDesign',
-      });
+    const primary = inSpread
+      ? ui.action({ label: 'Show', action: 'showPage', arg: p.folio, disabled: busy, title: `Bring the ${inSpread} ${inNoun} to the front` })
+      : mineHeld
+        ? ui.action({ label: 'Check In', action: 'checkin', arg: p.folio, disabled: busy, emphasis: true })
+        : ui.action({
+          label: 'Open', action: 'openPage', arg: p.folio, disabled: busy || !file,
+          title: theirs ? `${lock.displayName || 'Someone'} has this page. If the lock is yours from another session, it will open.` : 'Check out and open in InDesign',
+        });
 
-    return html`<div class="${cx('row', mineHeld && 'is-mine')}">
+    return html`<div class="${cx('row', mineHeld && 'is-mine', isLeft && 'row--pair-left')}">
       <span class="cell-folio">${p.folio}</span>
       <span class="cell-main"><span class="${cx('row-text', !snip && 'is-dim')}">${snipLabel}</span></span>
       <span class="cell-state">${state}</span>
       <span class="cell-actions">
-        ${theirs ? '' : ui.action({ label: 'Rebuild', action: 'rebuildPage', arg: p.folio, disabled: busy || !file, secondary: true, title: 'Rebuild only this page from the latest grid' })}
+        ${theirs || inSpread ? '' : ui.action({ label: 'Rebuild', action: 'rebuildPage', arg: p.folio, disabled: busy || !file, secondary: true, title: 'Rebuild only this page from the latest grid' })}
+        ${isLeft ? openSpreadAction(s, ed, pair, busy) : ''}
         ${primary}
       </span>
     </div>`;
+  }
+
+  // Open Spread, on the left page of a pair whose pages both have a file
+  // and neither of which you already hold.
+  function openSpreadAction(s, ed, pair, busy) {
+    const files = [pair.left, pair.right].map((f) => s.pageFiles[f]);
+    if (!files.every((f) => f && Number(f.currentVersion) > 0)) return '';
+    if ([pair.left, pair.right].some((f) => (s.checkouts || {})[`${ed.id}::${f}`])) return '';
+    return ui.action({
+      label: 'Open Spread', action: 'openSpread', arg: pair.left, disabled: busy,
+      title: `Check out ${pair.left} and ${pair.right} and open them in InDesign as one spread`,
+    });
+  }
+
+  // "spread" or "document", as the panel's messages name them.
+  function spreadNounOf(s, ed, spreads, spreadKey) {
+    const sp = spreads.find((x) => x.key === spreadKey);
+    const marked = Object.values(s.checkouts || {}).filter((c) => c.editionId === ed.id && c.spread === spreadKey).length;
+    const kind = sp ? sp.kind : (marked > 2 ? 'edition' : 'pair');
+    return kind === 'edition' ? 'document' : 'spread';
   }
 
   function rebuildAll(s, ed, busy) {

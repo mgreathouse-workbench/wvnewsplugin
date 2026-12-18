@@ -238,12 +238,16 @@ sp-button, sp-action-button, sp-checkbox, .badge, .light, .chevron { flex-shrink
 .row--clickable { cursor: pointer; }
 .row.is-selected { background: var(--selected-wash); }
 .row.is-mine { border-left: 2px solid var(--accent); padding-left: 10px; }
+/* The two pages of a facing pair sit together: no rule between them. */
+.row--pair-left { border-bottom-color: transparent; }
 .row.is-done .row-title { color: var(--fg-2); }
 .row--story { padding-top: 6px; padding-bottom: 6px; }
 .row--form > * + * { margin-left: 8px; }
 .row--form > .act:last-child { margin-right: var(--hang); }
 
 .cell-folio { flex: 0 0 36px; font-weight: 700; }
+/* A spread or a whole document under Checked out: "A2–A3", "A1–A12". */
+.cell-folio--wide { flex: 0 0 auto; margin-right: 10px; white-space: nowrap; }
 .cell-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .cell-state { flex: 0 0 auto; display: flex; align-items: center; margin-left: 8px; }
 .cell-state > * + * { margin-left: 4px; }

@@ -26,6 +26,10 @@ function createBudget(ctx) {
     if (!a) throw fail('Choose a story first.');
     return a;
   };
+  // The page being worked on: its folio ("A6", not InDesign's page name "6")
+  // and its own file, which in a spread is not the spread's.
+  const activeFolio = () => (id.activeDocFolio ? id.activeDocFolio() : id.activePageLabel());
+  const activeFile = () => (id.activePageFileName ? id.activePageFileName() : id.activeDocument().name);
 
   async function fetchInto() {
     const ed = edition();
@@ -166,8 +170,10 @@ function createBudget(ctx) {
       assetId: a.id,
       siteId: ed.siteId,
       editionDate: ed.editionDate,
-      pageAssignment: (result && result.page) || safe(() => id.activePageLabel(), '') || a.pageAssignment || 'A-1',
-      documentName: (result && result.documentName) || safe(() => id.activeDocument().name, ''),
+      // The folio and file of the page placed on, which in a spread are the
+      // page's own, not the spread's (DESIGN-spread-documents.md §6.2).
+      pageAssignment: (result && result.page) || safe(() => activeFolio(), '') || a.pageAssignment || 'A-1',
+      documentName: (result && result.documentName) || safe(() => activeFile(), ''),
       frameLabel,
       status: 'placed',
       ...extra,
@@ -276,6 +282,7 @@ function createBudget(ctx) {
       const c = await id.captureSourceForJump(slug, store.state.budget.styleMap);
       persist.pendingJump = {
         slug: c.slug, sourceDocName: c.sourceDocName, sourcePage: c.sourcePage,
+        sourceFolio: c.sourceFolio || c.sourcePage, sourceFile: c.sourceFile || c.sourceDocName,
         overflowText: c.overflowText, overflowChars: c.overflowChars,
         assetId: a.id, headline: a.headline, capturedAt: Date.now(),
       };
@@ -296,8 +303,9 @@ function createBudget(ctx) {
       const ed = edition();
       await api.recordPlacement({
         assetId: pending.assetId, siteId: ed.siteId, editionDate: ed.editionDate,
-        pageAssignment: pending.sourcePage, documentName: pending.sourceDocName,
-        frameLabel: `jump:${pending.slug} → ${r.destDocName}/${r.destPage}`, status: 'placed',
+        pageAssignment: pending.sourceFolio || pending.sourcePage,
+        documentName: pending.sourceFile || pending.sourceDocName,
+        frameLabel: `jump:${pending.slug} → ${r.destFile || r.destDocName}/${r.destFolio || r.destPage}`, status: 'placed',
       });
       persist.pendingJump = null;
       store.set({ pendingJump: null });

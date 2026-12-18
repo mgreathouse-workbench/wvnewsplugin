@@ -39,7 +39,20 @@ function createSetupView({ html, cx, fmt, ui, foliosOf, previewEditionId }) {
         count: editions.length || null,
         actions: html`${ui.action({ label: 'Refresh', action: 'loadEditions', disabled: busy })}${site ? ui.action({ label: 'New Edition', action: 'newEdition', disabled: busy, emphasis: true }) : ''}`,
         body,
-      })}`;
+      })}
+      ${options(s)}`;
+  }
+
+  // Panel settings. The spreads switch is off by default: with it off the
+  // Pages tab is exactly as before (DESIGN-spread-documents.md, decision 9).
+  function options(s) {
+    return ui.section({
+      title: 'Options',
+      body: html`<div class="stack pad-x">
+        <sp-checkbox size="s" data-change="setSpreadsBeta"${s.spreadsBeta ? html` checked` : ''}>Open facing pages as spreads (beta)</sp-checkbox>
+        ${ui.hint('Adds Open Spread to facing pages on the Pages tab, so A2 and A3 open as one InDesign document, and Open All Pages for papers made as one document. Each page is still checked in as its own file.')}
+      </div>`,
+    });
   }
 
   function editionRow(s, e) {

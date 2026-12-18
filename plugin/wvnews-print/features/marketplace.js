@@ -49,11 +49,33 @@ function createMarketplace(ctx) {
       // Classifieds get a banner per category; legals one LEGALS banner.
       const headers = (kind === 'classifieds' || kind === 'legals') ? await sectionHeaderUrls() : null;
       const r = await id.placeMarketplaceBlock(kind, items, null, headers);
-      const text = `Placed ${r.placed} ${LABEL[kind] || kind} into ${r.frame || 'the selected frame'}.`;
-      if (kind !== 'classifieds') return text;
-      const note = await recordPrinted(edition(), items.map((it) => it.id), activeFolio());
-      return note ? { kind: 'warning', text: `${text} ${note}` } : text;
+      // In a spread or a whole-edition document, classifieds fill the
+      // selected frame's story, which can run across pages (§10.1).
+      const folios = r.chain ? (r.folios || []) : null;
+      const into = folios
+        ? `the selected story${folios.length > 1 ? `, ${folios[0]} to ${folios[folios.length - 1]}` : ` on ${folios[0] || 'this page'}`}`
+        : (r.frame || 'the selected frame');
+      const text = `Placed ${r.placed} ${LABEL[kind] || kind} into ${into}.`;
+      const short = shortfall(r);
+      if (kind !== 'classifieds') return short ? { kind: 'warning', text: `${text} ${short}` } : text;
+      // A story across pages has no one page until check-in cuts it, so its
+      // listings are recorded for the run without one.
+      const folio = folios ? (folios.length === 1 ? folios[0] : '') : activeFolio();
+      const note = await recordPrinted(edition(), items.map((it) => it.id), folio);
+      const extra = [short, note].filter(Boolean).join(' ');
+      return extra ? { kind: 'warning', text: `${text} ${extra}` } : text;
     });
+  }
+
+  // What did not fit, said so the designer can act before check-in.
+  function shortfall(r) {
+    if (r.leftOver) {
+      return `${fmt.plural(r.leftOver, 'listing')} did not fit. Add frames to the chain: check-in refuses liners that run over.`;
+    }
+    if (r.overset) {
+      return `The text ran out of room on ${r.folio || 'the page'} without crossing to the facing page. Thread the rest on by hand.`;
+    }
+    return '';
   }
 
   // Michael 2026-12-17: tell the System which classified listings went on a

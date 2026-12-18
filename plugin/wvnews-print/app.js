@@ -77,6 +77,7 @@ const api = require('./api.js');
 const id = require('./indesign.js');
 const colorPlacement = require('./color-placement.js');
 const adPiece = require('./ad-piece.js');
+const spreadPairs = require('./spread-pairs.js');
 
 const h = require('./ui/html.js');
 const fmt = require('./ui/format.js');
@@ -100,6 +101,20 @@ const { createBudgetView } = require('./views/budget.js');
 const { createMarketplaceView } = require('./views/marketplace.js');
 const { createSetupView } = require('./views/setup.js');
 const { createOverlays } = require('./views/overlays.js');
+
+// ── Preferences that outlive InDesign ─────────────────────────────────
+// UXP keeps a plugin's localStorage on disk. Only settings go here, never
+// tokens (storage.js keeps those in the keychain). If it cannot be read or
+// written, a setting lasts until InDesign quits, on the global below.
+const PREFS_KEY = 'wvnews-print.prefs.v1';
+const prefs = {
+  read() {
+    try { return JSON.parse(globalThis.localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch { return {}; }
+  },
+  write(patch) {
+    try { globalThis.localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs.read(), ...patch })); } catch { /* see above */ }
+  },
+};
 
 // ── State that outlives a panel reload ────────────────────────────────
 // Checkouts, the edition you were in, the pending jump and your preferences
@@ -137,7 +152,10 @@ const store = createStore({
   pageFilesLoading: false,
   pageFilesLoaded: false,
   checkouts: persist.checkouts || {},
+  spreads: persist.spreads || {},
   autoCheckin: persist.autoCheckin !== false,
+  // Setup → "Open facing pages as spreads (beta)": off unless turned on.
+  spreadsBeta: persist.spreadsBeta != null ? !!persist.spreadsBeta : !!prefs.read().spreadsBeta,
   confirmBuild: false,
   openDocs: [],
   frontFolio: '',
@@ -168,7 +186,7 @@ const host = {
     try { return require('os').hostname() || ''; } catch { return ''; }
   },
 };
-const ctx = { store, run, fail, api, auth, id, fmt, persist, host, colorPlacement, adPiece };
+const ctx = { store, run, fail, api, auth, id, fmt, persist, prefs, host, colorPlacement, adPiece, spreadPairs };
 ctx.session = createSession(ctx);
 ctx.editions = createEditions(ctx);
 ctx.pages = createPages(ctx);
@@ -200,6 +218,12 @@ const shell = createShell({ ...viewDeps, views, meta });
 function derived(s) {
   return {
     heldFor: ctx.pages.heldFor,
+    spreadsFor: ctx.pages.spreadsFor,
+    // The pair a folio may open as a spread with, or null: in a newspaper only
+    // a section's centre spread (spread-pairs.js, decision 17).
+    pairOf: (folio) => spreadPairs.openableSpreadFor(s.edition, folio),
+    // This paper is made as one document (config.js, decision 13).
+    oneDocument: spreadPairs.madeAsOneDocument(s.edition),
     pagesWithStories: ctx.budget.pagesWithStories,
     isPlaced: ctx.budget.isPlaced,
     profile: s.edition ? SITE_TO_PUB_PROFILE[s.edition.siteId] || null : null,
@@ -259,6 +283,9 @@ createEvents({
       showPage: (folio) => P.show(folio),
       checkin: (folio) => P.checkin(folio),
       checkinAll: () => P.checkinAll(),
+      openSpread: (folio) => P.openSpread(folio),
+      openEdition: () => P.openEdition(),
+      checkinSpread: (spreadKey) => P.checkinSpread(spreadKey),
       rebuildPage: (folio) => P.rebuild(folio),
       buildPages: () => P.requestBuild(),
       confirmBuild: () => P.build(),
@@ -292,6 +319,7 @@ createEvents({
       commitSections: () => E.commitSections(),
       setBlock: (value) => B.setBlock(value),
       setAutoCheckin: (value) => P.setAutoCheckin(value),
+      setSpreadsBeta: (value) => P.setSpreadsBeta(value),
     },
     input: {
       setSignInCode: (value) => S.setSignInCode(value),
