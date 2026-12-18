@@ -4841,6 +4841,11 @@ async function placeClassifiedSection(page, spread, items, styleMap, doc) {
 //
 // Each setting goes on by itself, so one InDesign refuses cannot cost the
 // rest. → the names of any it refused.
+//
+// The insets and spacing carry their unit. InDesign reads a bare number in
+// the document's ruler units, and the YBB and EXT templates are in inches:
+// 3 and 6 came out as 3in insets and 6in above and below each featured ad
+// (found 2026-12-18 on a copy of a YBB page). Line weights are always points.
 function setFeaturedBorder(para, doc, weightPt) {
   const refused = [];
   const set = (name, value) => {
@@ -4854,12 +4859,12 @@ function setFeaturedBorder(para, doc, weightPt) {
   set('paragraphBorderColor', () => doc.colors.item('Black'));
   // Without insets the border sits on the type; without space the borders
   // of two adjacent featured ads collide into one box.
-  set('paragraphBorderTopOffset', 3);
-  set('paragraphBorderBottomOffset', 3);
-  set('paragraphBorderLeftOffset', 3);
-  set('paragraphBorderRightOffset', 3);
-  set('spaceBefore', 6);
-  set('spaceAfter', 6);
+  set('paragraphBorderTopOffset', '3pt');
+  set('paragraphBorderBottomOffset', '3pt');
+  set('paragraphBorderLeftOffset', '3pt');
+  set('paragraphBorderRightOffset', '3pt');
+  set('spaceBefore', '6pt');
+  set('spaceAfter', '6pt');
   return refused;
 }
 

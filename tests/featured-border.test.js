@@ -69,12 +69,14 @@ const border = (weight) => ({
   paragraphBorderLeftLineWeight: weight,
   paragraphBorderRightLineWeight: weight,
   paragraphBorderColor: { name: 'Black' },
-  paragraphBorderTopOffset: 3,
-  paragraphBorderBottomOffset: 3,
-  paragraphBorderLeftOffset: 3,
-  paragraphBorderRightOffset: 3,
-  spaceBefore: 6,
-  spaceAfter: 6,
+  // With their unit: a bare number is read in the document's ruler units,
+  // inches on the YBB and EXT templates.
+  paragraphBorderTopOffset: '3pt',
+  paragraphBorderBottomOffset: '3pt',
+  paragraphBorderLeftOffset: '3pt',
+  paragraphBorderRightOffset: '3pt',
+  spaceBefore: '6pt',
+  spaceAfter: '6pt',
 });
 
 test('the frame is drawn at its weight on all four sides, with its insets and spacing', () => {
