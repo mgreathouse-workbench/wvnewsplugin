@@ -32,7 +32,7 @@ function createBudget(ctx) {
     const budget = await api.fetchBudget(ed.siteId, ed.editionDate);
     const keepStory = budget.assets.some((a) => a.id === store.state.storyId);
     store.set({ budget, ...(keepStory ? {} : { storyId: null }) });
-    await verifyPlacements();
+    verifyPlacements();
     return budget;
   }
 
@@ -46,10 +46,15 @@ function createBudget(ctx) {
   // A placement recorded on the server can be deleted in InDesign. When the
   // document it was recorded in is open, look for the stamped frames and trust
   // what is actually there.
+  //
+  // Synchronous from start to finish: the check reads InDesign directly (no
+  // doScript) and nothing in here awaits, so no other call into InDesign can
+  // start while it runs. The timer's doScript, overlapped by the next call,
+  // hung InDesign (staging, 2026-12-18; see verifyPlacedAssets).
 
-  async function verifyPlacements() {
+  function verifyPlacements() {
     let result;
-    try { result = await id.verifyPlacedAssets(); }
+    try { result = id.verifyPlacedAssets(); }
     catch { return; }                                  // InDesign busy: try next time
     const docs = (result && result.docNames) || [];
     const ids = (result && result.assetIds) || [];
@@ -76,7 +81,7 @@ function createBudget(ctx) {
       const s = store.state;
       if (!s.user || s.view !== 'budget' || !s.budget || s.activity) return;
       if (isEditing()) return;
-      verifyPlacements().catch(() => {});
+      verifyPlacements();
       ctx.pages.refreshOpenDocs();
     }, VERIFY_MS);
   }
