@@ -30,6 +30,7 @@ const { adKey, splitAdKey, adFrameLabel, parseAdFrameLabel } = require('./ad-pie
 const { headerSlugFor, orderCategories } = require('./classified-categories.js');
 // Michael 2026-12-17: the master a page gets, by the most specific match.
 const { OPENER_MASTER_NAME, INSIDE_MASTER_NAME, chooseMaster } = require('./master-pick.js');
+const { spreadFiles } = require('./spread-files.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
 // to the Exponent Telegram broadsheet; this names that assumption so it can
@@ -5627,11 +5628,24 @@ async function readPageBytes(fileName) {
   return await entry.read({ format: require('uxp').storage.formats.binary });
 }
 
+// Close without saving, and wait until it is gone: with more than one
+// document open, InDesign closes it a moment after close() returns, and a
+// spread opened again in that moment would find its old window still there.
 async function closePageDoc(doc) {
   if (!doc) return;
   const id = host();
-  try { doc.close(id.SaveOptions.NO); } catch { /* already closed */ }
+  try { doc.close(id.SaveOptions.NO); } catch { return; /* already closed */ }
+  for (let i = 0; i < 400; i++) {
+    try { if (!doc.isValid) return; } catch { return; }
+    await new Promise((res) => setTimeout(res, 25));
+  }
 }
+
+// Join a run of page files into one document and split it back
+// (spread-files.js; DESIGN-spread-documents.md §3 and §10). The run document
+// and the page files are named like every checked-out page, so
+// findOpenDocByTempPath and bringPageToFront find the run's window.
+const { assembleSpread, splitSpread } = spreadFiles({ host, tempFolder, cloudPageTempName });
 
 module.exports = {
   placeTemplate, flowIntoSelectedFrame, placePhotoInSelection, placeMarketplaceBlock,
@@ -5648,6 +5662,7 @@ module.exports = {
   placeAdSized, placedAdOrderIdsOnActivePage, activeDocPageCount,
   refreshPlacedAdsOnActivePage, slotIdentity,
   openDownloadedPage, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
+  assembleSpread, splitSpread,
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
   uiBrightness, groupStoryBlock, frameToJumpFrom,
   liveAreaOrigin, adSlotBounds,

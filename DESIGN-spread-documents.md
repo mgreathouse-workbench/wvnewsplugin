@@ -1,6 +1,7 @@
 # Design: Open facing pages as one spread document
 
-**Status:** Proposed. The InDesign spike ran on 2026-12-17: **go** (§5). Decisions in §2 need Michael's yes.
+**Status:** Agreed. The InDesign spike ran on 2026-12-17: **go** (§5). Michael accepted all eleven decisions in §2 on 2026-12-17. Steps 3a and 3b are done (§8).
+§10 adds **YBB as one document**, a run of every page of the edition. Its spike is a go too, and Michael accepted its decisions 12–16 on 2026-12-17. Step 3a's code already handles a run.
 **Date:** 2026-12-17
 **Owner:** Michael Greathouse
 **Repos touched:** `mgreathouse-workbench/wvnewsplugin` only. The server stays as it is (one optional addition in §9).
@@ -24,7 +25,7 @@ afterwards see an ordinary single page.
 
 ---
 
-## 2. Decisions to confirm
+## 2. Decisions (all accepted by Michael, 2026-12-17)
 
 | # | Question | Proposal | Why |
 |---|----------|----------|-----|
@@ -32,9 +33,9 @@ afterwards see an ordinary single page.
 | 2 | **Where does a spread exist?** | Only in the plugin, while you hold it. The server keeps per-page files, locks and versions. | No server change. Nothing else in the system has to learn about spreads. |
 | 3 | **How is a spread split back?** | Each page is rebuilt inside **its own pristine downloaded file**: the spread's page for it is duplicated in and the file's original page removed. Everything document-wide (styles, swatches, parents, section, text variables, labels, zero point, ruler origin) stays the original's. | A page file must never come back changed in ways nobody edited. The spike proved this exact on five pairs (§5). |
 | 4 | **An item across the gutter?** | It goes into **both** page files. Each page shows its half; the rest hangs off the page edge and is cropped at output. Check-in lists these items in Details. | That's how a double truck prints, and nothing is lost. The split has to copy these items across itself: removing a page takes its items with it (§5.2). |
-| 5 | **A story threaded from one page to the other?** | **Check-in is refused**, naming the story, until it is unthreaded. | A single-page file can't hold a thread to another page. Jumps already use turnlines. |
+| 5 | **A story threaded from one page to the other?** | **Check-in is refused**, naming the story, until it is unthreaded. The one exception is YBB's liner story, which is cut at each page edge (§10, decision 15). | A single-page file can't hold a thread to another page. Jumps already use turnlines. |
 | 6 | **The partner page is locked by someone else?** | Open the free page on its own and say who has the other. Look at both locks **before** taking either. | The plugin can't release a lock without checking in a new version: breaking a lock is admin-only and plugin tokens get a 403. Taking A2 and then failing on A3 would leave A2 held for 90 minutes. |
-| 7 | **Check-in order and failure** | Heartbeat both locks first. If either is gone, upload nothing. Then upload left, then right. | The only remaining failure is the second upload failing after the first landed. The message names which page is in, and the spread stays open with the work in it. |
+| 7 | **Check-in order and failure** | Heartbeat both locks first. If either is gone, upload nothing: the page still held is kept as its own check-out with its split half, and the operator sends it. Then upload left, then right. | The only remaining failure is the second upload failing after the first landed. The message names which page is in, and the spread stays open with the work in it. With a lock gone the pair can't be finished, so half a spread is never published without the operator choosing to. |
 | 8 | **Auto check-in on close?** | **Not in the first version.** A closed spread shows "Window closed · Check In". | Splitting means opening files in InDesign. Doing that from the 10-second background sweep is the riskiest part, so it comes later (open hidden, split, upload). |
 | 9 | **Rollout** | 0.4.0 after Dec 26. Setup → "Open facing pages as spreads (beta)", off by default. | The Dec 26 www build stays 0.3.1 and can't be affected. |
 | 10 | **What works inside a spread in the first version?** | Hand editing, check-in, and the placement features made page-aware in §6.3 (display ads, liners, Publish Ads, Refresh Artwork, labelled frames, the colour gate). **Paginate** and **Place snippet** say "Not available in a spread yet" until the §6.4 coordinate work is done. | Those two place at absolute coordinates and would land on the wrong page. Refusing is safe; fixing them is the biggest single piece of work. |
@@ -97,7 +98,7 @@ name. §6 lists every place that has to change.
 4. **Heartbeat both.** If either lock is gone, stop before uploading anything. The spread
    is given up: the page whose lock is still good becomes an ordinary check-out holding
    its split half, so Check In on it sends the changes made in the spread. The close sweep
-   leaves it alone; sending it is the operator's call.
+   leaves it alone; sending it is the operator's call (decision 7).
 5. **Upload** A2, then A3, each with the note "Checked in from spread A2–A3". Report
    "A2 → v7, A3 → v5".
 6. **Close** the spread window, forget the records, delete the spread temp file.
@@ -345,9 +346,19 @@ spread documents, and recheck on other editions' templates (§5.3).
 - **Structure:** the new module is required only from `app.js`, per the rule in that
   file's header.
 
-**InDesign:** run `dev/spike-spreads.jsx` on copies of a pair before every release that
-touches spreads. Every round-trip line must read missing 0 and extra 0, with nothing
-different.
+**InDesign:** before every release that touches spreads, run `dev/check-spread-files.mjs` on
+copies of a pair and of a whole YBB edition (§8, 3b). It runs the plugin's own
+`spread-files.js` inside InDesign, opens nothing in a window and closes what it opens. Both
+cases must end OK: every page file identical to its original after a round trip, no liner
+line moved, and every refusal leaving the page files untouched.
+
+```
+node dev/check-spread-files.mjs --case pair --in <dir> --out <dir> --prefix <name> --folios A2,A3
+node dev/check-spread-files.mjs --case run  --in <dir> --out <dir> --prefix <name> --folios A1,…,A12
+```
+
+`<in>` holds copies of the page files as `<prefix>-<folio>.indd`. The spikes
+(`dev/spike-spreads.jsx`, `dev/spike-ybb.jsx`) stay as the record of how the method was found.
 
 ---
 
@@ -361,12 +372,42 @@ different.
      and all of §6.2 and the guards in §3.4 that live in the panel, with
      `tests/spreads.test.js`. The InDesign calls are fakes there; the interface is in the
      comment above `openSpread`.
-   - **3b:** `indesign.js`: `assembleSpread` and `splitSpread` to that interface, from the
-     spike, with the gutter copy and pasteboard tags of §5.2.
+   - **3a for runs, done:** the spread record holds a list of pages, so the same code
+     opens and checks in a whole edition (§10, decision 12). `openEdition` and
+     `spreadPairs.editionRun` are new, and the tests cover a 12-page YBB run.
+   - **3b, done:** `assembleSpread` and `splitSpread` to that interface, in a new module
+     `spread-files.js` that `indesign.js` builds and re-exports. It has the gutter copy and
+     pasteboard tags of §5.2 and the liner cut of §10.3, and is checked in InDesign by
+     `dev/check-spread-files.mjs` (§7). Results, 2026-12-17, on copies of EXT A2|A3 and
+     YBB 12-17 A1–A12:
+
+     | Check | Result |
+     |---|---|
+     | Join | Layout, sides, parents, labels and every item as the originals. The run document is at spread origin, its `wvnews-folio` label is blank and `wvnews.spread` holds the record. |
+     | Round trip, no edits | Every page file identical to its original: items, sections, layers, labels, zero point, ruler, style counts, page shuffling. |
+     | Pair edits | The gutter box on both pages, the pasteboard box beside A3 only, each half of an unthreaded story on its own page. A story threaded across the gutter is refused. |
+     | Liners | Flowed through A2–A11 (418 paragraphs, 115 featured). After the cut and split, 2,684 lines compared: none moved (0pt), 2 hyphens kept, 8 pages continue a listing. The run document on disk is untouched. |
+     | Refusals | Overset (52 listings), two liner frames on A5, and a non-liner story from A1 to A12, each refused with every page file untouched. |
+     | Time | Pair: about 2s to split. Whole edition: 10–35s to assemble, and about 10s to split with no liners, 35s with them, most of it duplicating each spread into its file. |
+
+     Three things the UXP code had to do differently from the ExtendScript spikes:
+     - **`close()` returns before the document is closed** when more than one document is
+       open: InDesign closes it a moment later. Opening the same file in that moment hands
+       back the closing document, which then vanishes. Every close waits until the document
+       is gone, `closePageDoc` included.
+     - **The split no longer trims a copy per page.** It duplicates the spread holding the
+       page straight from the cut copy of the run document into the page file, then removes
+       the facing page, that page's pasteboard items and the file's old page. Every check
+       above matched as with the spike's method; it saves a copy, an open and an 11-page
+       trim per page.
+     - **Enums compare as text** (`String(v) === 'LEFT_JUSTIFIED'`), as §5.3 warned.
 4. **`pageContext()`** and the §6.3 call sites, plus the decision-10 refusals for
-   Paginate and Place snippet.
-5. **`views/pages.js`** and the Setup switch.
-6. **Staging test** on YBB (a tab) and a broadsheet edition, then the 0.4.0 build.
+   Paginate and Place snippet. For YBB, placing liners into the selected frame's story,
+   so a chain threaded page to page fills them in turn (§10.1).
+5. **`views/pages.js`** and the Setup switch, with Open All Pages for the papers in
+   `ONE_DOCUMENT_SITES` (decision 13).
+6. **Staging test** on YBB as a whole edition and a broadsheet edition's pairs, then the
+   0.4.0 build.
 7. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
    and auto check-in for spreads (decision 8).
 
@@ -384,3 +425,95 @@ Steps 1–6 are several working sessions, not one. Step 3 is the largest and ris
   a 12-pager) is already a natural pair.
 - **One sheet for a double truck:** does the printer want a single two-page PDF for a
   double truck? Out of scope here; page files stay single.
+
+---
+
+## 10. YBB: the whole edition as one document
+
+**Status:** Agreed. The spike is a **go** (§10.3). Michael accepted decisions 12–16 on
+2026-12-17.
+
+### 10.1 What it does
+
+Your Bulletin Board is nothing but display ads and classified liners. The liners should
+run as one story from page to page around the ads, the way a designer sets them in one
+document, instead of a frame per page filled in advance.
+
+1. **Build stays per page** (decision 11). Build Pages places each page's ads, as today.
+2. **Open All Pages** locks every page, downloads them all and joins them into one
+   InDesign document: A1 alone, A2|A3 … A10|A11 as facing pairs, A12 alone. It's §3.1
+   with more pages.
+3. **The designer flows the liners** through the pages as one story, around the ads.
+   Placing them is the Marketplace tab's job, made run-aware in step 4: it flows into the
+   selected frame's story, so a chain threaded page to page fills page after page.
+4. **Check In All Pages** cuts the liner story at each page edge (§10.3), splits the
+   document back into its page files and checks each one in, as §3.3 does for a pair.
+
+On the website nothing changes: twelve pages, twelve files, twelve locks, twelve version
+histories.
+
+### 10.2 Decisions (all accepted by Michael, 2026-12-17)
+
+| # | Question | Proposal | Why |
+|---|----------|----------|-----|
+| 12 | **One concept or two?** | One. The spread record becomes a **run of pages**: its folios in edition order, and which of them face each other. A facing pair is a run of two. Assembly, split, check-in order, the lost-lock rule (decision 7) and every guard in §3.4 are the same code. | The spike joined 12 pages with the same calls as a pair, and no guard cares how many pages a document holds. |
+| 13 | **Which papers offer it?** | The papers listed in the plugin's config, `ONE_DOCUMENT_SITES`, starting with YBB (`your-bulletin-board`). The button shows only when the Setup switch (decision 9) is on as well. | YBB is the only paper made this way. A setting on the website would be a server change; adding a paper here is a one-line release. |
+| 14 | **Someone else has one of the pages** | Look at every lock first. If anyone else has a page, take nothing and say who has what. If a lock is lost to a race while locking, the pages already locked open on their own. | Eleven of twelve pages joined would leave a hole the liners can't flow across. A pair keeps decision 6. |
+| 15 | **The liner story crosses every page edge** | **It is cut at check-in, not refused.** A story is the liner story when every frame of it is labelled `classified-body`. Any other story across a page edge is still refused (decision 5). Liner text that doesn't fit (overset) refuses check-in, naming how much is left over. | Cutting is what makes the one document worth having, and the spike showed the cut moves nothing (§10.3). Overset liners would be dropped by the cut, and those are paid ads. |
+| 16 | **How many liner frames on a page?** | One per page in the first version, threaded page to page. A liner story with two frames on one page refuses check-in, naming the page. | The spike tested one frame per page. Cutting two frames threaded on one page loses that thread, which nobody has looked at yet. Try it in 3b before allowing it. |
+
+### 10.3 The spike: done 2026-12-17, go
+
+**Script:** `dev/spike-ybb.jsx`, run like `dev/spike-spreads.jsx`, with the image
+comparison in `dev/spike-ybb-compare.py`. It worked on copies of all twelve YBB 12-17
+pages, opened without windows, and closed everything it opened.
+
+| Check | Result |
+|---|---|
+| **Join** | One document, laid out A1 · A2\|A3 · A4\|A5 · A6\|A7 · A8\|A9 · A10\|A11 · A12. Every page kept its side, size, margins, columns, parent, section and numbering, and every item matched (missing 0, extra 0). 0.8s. |
+| **Flow** | A test liner story through one 5-column frame on each of A2–A11, wrapped around the 11 ads: 375 listings in 13 categories, 105 featured with a 3pt border, 22 photo boxes and 6 header banners, about 2,260 lines. Tried with both of InDesign's composers. |
+| **Cut** | No line moved, and no line's text changed: every line's baseline and start matched to 0pt, before the cut and after the split, with either composer. Six page edges fell mid-listing, two of them in featured listings. 0.3s. |
+| **Split** | Each page file matched its original page file, with the liner frame its only new item. 0.3s a page. |
+| **Images** | With the fixes below, all ten liner pages matched the joined layout pixel for pixel. |
+
+**The cut, as 3b should do it:**
+
+1. Duplicate each page's liner frame in place. The duplicate holds exactly the text that
+   frame showed. Then remove the threaded originals.
+2. Remove the paragraph return each piece ends with.
+3. A listing cut in two:
+   - the first half's last line stays justified: a left-justified paragraph becomes fully
+     justified;
+   - the second half starts without its space before;
+   - a featured listing's border stays open at the cut: no bottom rule on the first half,
+     no top rule on the second;
+   - a word hyphenated across the edge keeps its hyphen.
+
+Without step 3 the images differ on the pages where a listing was cut: the last line goes
+ragged, the border closes into a box on both pages, and "ben-" loses its hyphen.
+
+**Side finding:** the plugin set the featured border with `paragraphBorderWeight`, which
+InDesign doesn't have, so featured ads printed at 1pt instead of 3pt. Fixed on `main` in
+#40 and released as 0.3.2.
+
+### 10.4 Panel
+
+- **Pages tab:** for a paper in `ONE_DOCUMENT_SITES`, **Open All Pages** beside Build,
+  once every page has a file.
+- **Checked out:** one row, "A1–A12 · One document · Open in InDesign · 74 min left", with
+  Show and Check In.
+- Every message a pair gives in §3.4 says "the A1–A12 document" instead of "the A2–A3
+  spread".
+
+### 10.5 Not covered yet
+
+- **Real liners.** The spike's listings were made up, and photos and banners were grey
+  boxes. Run 3b on a real YBB with its Marketplace liners before shipping.
+- **Liners recorded as printed.** The build records them per page (`recordBuiltLiners`).
+  In a run, which page a listing lands on is only known at the cut, so the cut has to
+  report each page's listings. Each listing would have to carry its id in the text for
+  that, which nothing does yet.
+- **Two frames threaded on one page** (decision 16). 3b refuses it, naming the page; how
+  to cut it has not been tried.
+- **Pages added to the edition while it is open as one document.** The run keeps the
+  pages it opened with; a new page is built and opened on its own.

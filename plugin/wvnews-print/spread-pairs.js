@@ -81,4 +81,19 @@ function spreadFor(pages, folio) {
   return null;
 }
 
-module.exports = { facingUnits, spreadFor };
+// The whole edition as one run of pages, for a paper made as one document
+// (DESIGN-spread-documents.md §10): every page in edition order, and which of
+// them face each other in it. Null for fewer than two pages.
+//
+// pages: the edition's pages, [{ folio, … }], in any order.
+// → { key: 'A1-A12', folios: ['A1', …, 'A12'],
+//     facings: [['A1'], ['A2', 'A3'], …, ['A12']] }
+function editionRun(pages) {
+  const list = inEditionOrder((Array.isArray(pages) ? pages : []).filter((p) => p && p.folio));
+  if (list.length < 2) return null;
+  const facings = facingUnits(list).map((u) => [u.left, u.right].filter(Boolean).map((p) => String(p.folio)));
+  const folios = facings.flat();
+  return { key: `${folios[0]}-${folios[folios.length - 1]}`, folios, facings };
+}
+
+module.exports = { facingUnits, spreadFor, editionRun };

@@ -12,7 +12,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-const { facingUnits, spreadFor } = require(path.join(__dirname, '..', 'plugin', 'wvnews-print', 'spread-pairs.js'));
+const { facingUnits, spreadFor, editionRun } = require(path.join(__dirname, '..', 'plugin', 'wvnews-print', 'spread-pairs.js'));
 
 const pages = (...folios) => folios.map((folio) => ({ folio }));
 const shape = (units) => units.map((u) => `${u.left?.folio ?? '_'}|${u.right?.folio ?? '_'}`);
@@ -144,4 +144,25 @@ test('spreadFor agrees with the Page Grid on every page of the edition', () => {
   for (const { folio } of edition) {
     assert.deepEqual(spreadFor(edition, folio), paired.get(folio) || null, folio);
   }
+});
+
+// ── editionRun: a whole edition as one document (§10) ───────────────
+
+test('a whole edition runs in edition order, whatever order it is listed in', () => {
+  const run = editionRun(pages('A1', 'A10', 'A11', 'A12', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9'));
+  assert.equal(run.key, 'A1-A12');
+  assert.deepEqual(run.folios, ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'A11', 'A12']);
+  assert.deepEqual(run.facings, [['A1'], ['A2', 'A3'], ['A4', 'A5'], ['A6', 'A7'], ['A8', 'A9'], ['A10', 'A11'], ['A12']]);
+});
+
+test('each section of a whole edition folds on its own', () => {
+  const run = editionRun(pages('B2', 'A1', 'A2', 'B1', 'A3', 'A4'));
+  assert.equal(run.key, 'A1-B2');
+  assert.deepEqual(run.facings, [['A1'], ['A2', 'A3'], ['A4'], ['B1'], ['B2']]);
+});
+
+test('an edition of one page, or none, is not a run', () => {
+  assert.equal(editionRun(pages('A1')), null);
+  assert.equal(editionRun([]), null);
+  assert.equal(editionRun(null), null);
 });
