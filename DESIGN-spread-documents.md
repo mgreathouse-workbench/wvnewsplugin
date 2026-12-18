@@ -511,6 +511,38 @@ edition (step 4):
      panel itself. Step 6 is the first time it is clicked.
 6. **Staging test** on YBB as a whole edition and a broadsheet edition's pairs, then the
    0.4.0 build.
+   - **Done 2026-12-18 on staging,** clicked through the panel in InDesign, on The Exponent
+     Telegram's Oct 17 edition (EXT_101726) and YBB 12-17:
+
+     | Check | Result |
+     |---|---|
+     | Switch off | A5 alone, as in 0.3.2: Refresh Artwork, Place Classifieds (6, all bold), Check In. |
+     | Open Spread | A2: "A2–A3 is open in InDesign as one spread." One Checked out row, both pages "You", the run record with both versions. Refresh Artwork found each page's own wells (A2 two, A3 one). |
+     | Pair check-in | A4–A5 with a box on each page and one across the gutter: "Checked in A4–A5: A4 → v6, A5 → v9", and Details named the gutter box. Each page file had its own box and the gutter box, and no run record. |
+     | Budget tab, spread open | Fine after the fix below: InDesign at 2–5% CPU for a minute, the panel answering clicks, and A4's stories shown as not on the page, which the open spread confirmed. |
+     | Classifieds in a pair | 6 into a two-frame chain on A5: all 6 category banners and the column-top banner placed. |
+     | YBB, Open All Pages | 12 pages in 7 spreads, one Checked out row, every page "You". |
+     | YBB liners | 249 real listings into a 5-column frame on each of A2–A11 in about 15s. They filled A2–A5, nothing overset, with all 26 category banners and their art. The six empty frames were removed before check-in. |
+     | YBB check-in | All 12 pages checked in with new versions. Opened alone, A2 ends with a whole listing and A3 starts with the next, neither overset, the banners kept (12 and 6). |
+
+   - **Found and fixed,** on `main` in `fix/doscript-hang-and-banners`, and carried here:
+     - **The Budget tab hung InDesign** at 100% CPU, the panel deaf to clicks, about 5s after
+       it loaded with a spread open. Its 5-second placement check ran in a `doScript`, with
+       the panel's next call into InDesign made while it was still in flight. The check
+       only reads, so it now runs without `doScript`, and nothing it does is awaited.
+       Likely the earlier "plugin is frozen" too.
+     - **Category banners failed,** "Invalid object for this request", two ways:
+       - they were downloaded inside the placement's `doScript`, which left each one an empty
+         frame. Everything is downloaded first now, as Update Section Headers always did;
+       - they were anchored before the block was threaded, and InDesign won't anchor in
+         overset text, so a category past the first column lost its banner. The block is
+         threaded first now, banners and photos go in bottom-up, and one still overset is
+         left for Update Section Headers. Obituary portraits had the same problem.
+   - **Found, not fixed:** checkouts are kept only in memory, so after InDesign quits or
+     crashes the pages stay locked to their holder until the locks run out, and Open would
+     write over the saved work. Single pages already had this; a separate task.
+   - **Not covered:** paid photos and featured listings in a run (YBB 12-17 has none), and
+     the Details text of the YBB check-in.
 7. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
    and auto check-in for spreads (decision 8).
 
@@ -655,10 +687,10 @@ InDesign doesn't have, so featured ads printed at 1pt instead of 3pt. Fixed on `
 
 ### 10.5 Not covered yet
 
-- **Real liners.** The spike's listings were made up, and photos and banners were grey
-  boxes. Since step 4 the `place` check uses the plugin's own placement, with made-up
-  listings and no photos or banners. Run it on a real YBB with its Marketplace liners
-  before shipping.
+- **Real liners: partly.** The spike's listings were made up, and photos and banners were
+  grey boxes. Step 6 placed YBB 12-17's 249 real listings with their 26 banners and
+  checked them in (§8). That edition has no paid photos or featured listings, so those
+  are still to be seen in a run.
 - **Liners recorded as printed.** The build records them per page (`recordBuiltLiners`).
   In a run, which page a listing lands on is only known at the cut, so the cut has to
   report each page's listings. Each listing would have to carry its id in the text for
