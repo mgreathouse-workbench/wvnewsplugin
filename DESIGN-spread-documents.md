@@ -6,7 +6,7 @@ On 2026-12-18 Michael narrowed which pairs a newspaper opens as a spread: only a
 **Date:** 2026-12-17
 **Owner:** Michael Greathouse
 **Repos touched:** `mgreathouse-workbench/wvnewsplugin` only. The server stays as it is (one optional addition in §9).
-**Target:** 0.4.0, **after** the Dec 26 launch, behind a Setup switch that is off by default.
+**Target:** 0.4.0, **the Dec 26 launch build** (Michael, 2026-12-18: one plugin, with everything), behind a Setup switch that is off by default.
 
 ---
 
@@ -39,7 +39,7 @@ afterwards see an ordinary single page.
 | 6 | **The partner page is locked by someone else?** | Open the free page on its own and say who has the other. Look at both locks **before** taking either. | The plugin can't release a lock without checking in a new version: breaking a lock is admin-only and plugin tokens get a 403. Taking A2 and then failing on A3 would leave A2 held for 90 minutes. |
 | 7 | **Check-in order and failure** | Heartbeat both locks first. If either is gone, upload nothing: the page still held is kept as its own check-out with its split half, and the operator sends it. Then upload left, then right. | The only remaining failure is the second upload failing after the first landed. The message names which page is in, and the spread stays open with the work in it. With a lock gone the pair can't be finished, so half a spread is never published without the operator choosing to. |
 | 8 | **Auto check-in on close?** | **Not in the first version.** A closed spread shows "Window closed · Check In". | Splitting means opening files in InDesign. Doing that from the 10-second background sweep is the riskiest part, so it comes later (open hidden, split, upload). |
-| 9 | **Rollout** | 0.4.0 after Dec 26. Setup → "Open facing pages as spreads (beta)", off by default. | The Dec 26 www build stays 0.3.1 and can't be affected. |
+| 9 | **Rollout** | 0.4.0 after Dec 26. Setup → "Open facing pages as spreads (beta)", off by default. **Changed 2026-12-18:** 0.4.0 is the Dec 26 build, carrying this and every fix; there is no separate 0.3.x for launch. The switch stays, off by default. | The Dec 26 www build stays 0.3.1 and can't be affected. With the switch off the panel is as in 0.3.2, which step 6 checked. |
 | 10 | **What works inside a spread in the first version?** | Hand editing, check-in, and the placement features made page-aware in §6.3 (display ads, liners, Publish Ads, Refresh Artwork, labelled frames, the colour gate). **Paginate** and **Place snippet** say "Not available in a spread yet" until the §6.4 coordinate work is done. | Those two place at absolute coordinates and would land on the wrong page. Refusing is safe; fixing them is the biggest single piece of work. |
 | 11 | **Build and Rebuild** | Never make spreads. A page is always built as its own file, as today. | The build path is untouched, and none of its `pages.item(0)` code has to change. |
 | 17 | **Which pairs open as a spread?** *(Michael, 2026-12-18)* | In a newspaper, **only each section's centre pair**: A6\|A7 of 12 pages, A4\|A5 of 8, B2\|B3 of a 4-page B. A section whose middle two pages don't face (3, 6 or 10 pages) has none. A paper made as one document (YBB, decision 13) keeps every facing pair, and Open All Pages. `spreadPairs.openableSpreadFor`. | The centre pages are the only pair in a newspaper that can run as a spread. Every other pair still shows as facing on the Page Grid (decision 1) but opens one page at a time. |
