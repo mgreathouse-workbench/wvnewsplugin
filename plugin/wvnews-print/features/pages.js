@@ -445,14 +445,19 @@ function createPages(ctx) {
 
   const lockIsLive = (lock) => !!lock && !lock.expired && fmt.minutesLeft(lock.expiresAt) > 0;
 
-  // Open a facing pair as one document. `folio` is either half.
+  // Open a facing pair as one document. `folio` is either half. In a
+  // newspaper only a section's centre spread opens this way (decision 17).
   function openSpread(folio) {
     const ed = store.state.edition;
-    const pair = ed && spreadPairs.spreadFor(ed.pages, folio);
+    const pair = ed && spreadPairs.openableSpreadFor(ed, folio);
     const label = pair ? `${pair.left}–${pair.right}` : folio;
     return run(`Opening ${label}`, async ({ progress }) => {
       currentEdition();
-      if (!pair) throw fail(`${folio} has no facing page, so it opens on its own.`);
+      if (!pair) {
+        throw fail(spreadPairs.spreadFor(ed.pages, folio)
+          ? `Only the centre pages of a section run as a spread, so ${folio} opens on its own.`
+          : `${folio} has no facing page, so it opens on its own.`);
+      }
       const folios = [pair.left, pair.right];
       return openRun(ed, { key: pair.key, kind: 'pair', folios, facings: [folios] }, progress);
     });

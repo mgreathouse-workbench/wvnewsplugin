@@ -216,14 +216,14 @@ const shell = createShell({ ...viewDeps, views, meta });
 
 // What the views may ask beyond raw state. Pure reads — no InDesign calls.
 function derived(s) {
-  const pages = (s.edition && s.edition.pages) || [];
   return {
     heldFor: ctx.pages.heldFor,
     spreadsFor: ctx.pages.spreadsFor,
-    // The facing pair a folio is half of, or null (spread-pairs.js).
-    pairOf: (folio) => spreadPairs.spreadFor(pages, folio),
+    // The pair a folio may open as a spread with, or null: in a newspaper only
+    // a section's centre spread (spread-pairs.js, decision 17).
+    pairOf: (folio) => spreadPairs.openableSpreadFor(s.edition, folio),
     // This paper is made as one document (config.js, decision 13).
-    oneDocument: !!(s.edition && (CONFIG.ONE_DOCUMENT_SITES || []).includes(s.edition.siteId)),
+    oneDocument: spreadPairs.madeAsOneDocument(s.edition),
     pagesWithStories: ctx.budget.pagesWithStories,
     isPlaced: ctx.budget.isPlaced,
     profile: s.edition ? SITE_TO_PUB_PROFILE[s.edition.siteId] || null : null,

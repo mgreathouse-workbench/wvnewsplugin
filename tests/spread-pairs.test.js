@@ -5,14 +5,15 @@
 // The first block is the website's own cases for the Page Grid
 // (wvnews-platform src/lib/__tests__/page-spreads.test.js), carried over
 // unchanged: the panel and the grid must agree on what a spread is. The second
-// block pins spreadFor(), which Open Spread and the spread guards use to find a
-// page's partner (DESIGN-spread-documents.md, decision 1).
+// block pins spreadFor(), which finds a page's partner (DESIGN-spread-documents.md,
+// decision 1). The third pins which pairs may open as a spread: in a newspaper
+// only a section's centre pages (decision 17).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-const { facingUnits, spreadFor, editionRun } = require(path.join(__dirname, '..', 'plugin', 'wvnews-print', 'spread-pairs.js'));
+const { facingUnits, spreadFor, centreSpreadFor, madeAsOneDocument, openableSpreadFor, editionRun } = require(path.join(__dirname, '..', 'plugin', 'wvnews-print', 'spread-pairs.js'));
 
 const pages = (...folios) => folios.map((folio) => ({ folio }));
 const shape = (units) => units.map((u) => `${u.left?.folio ?? '_'}|${u.right?.folio ?? '_'}`);
@@ -144,6 +145,50 @@ test('spreadFor agrees with the Page Grid on every page of the edition', () => {
   for (const { folio } of edition) {
     assert.deepEqual(spreadFor(edition, folio), paired.get(folio) || null, folio);
   }
+});
+
+// ── Which pairs open as a spread (decision 17) ───────────────────────
+
+test("a newspaper section's centre pages are its only spread, from either half", () => {
+  const centre = { key: 'A6-A7', left: 'A6', right: 'A7' };
+  assert.deepEqual(centreSpreadFor(edition, 'A6'), centre);
+  assert.deepEqual(centreSpreadFor(edition, 'A7'), centre);
+  for (const f of ['A2', 'A3', 'A4', 'A5', 'A8', 'A9', 'A10', 'A11']) assert.equal(centreSpreadFor(edition, f), null, f);
+});
+
+test('each section has its own centre: A4|A5 of 8 pages, B2|B3 of 4', () => {
+  const ed = pages('A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'B1', 'B2', 'B3', 'B4');
+  assert.deepEqual(centreSpreadFor(ed, 'A5'), { key: 'A4-A5', left: 'A4', right: 'A5' });
+  assert.deepEqual(centreSpreadFor(ed, 'B2'), { key: 'B2-B3', left: 'B2', right: 'B3' });
+  assert.equal(centreSpreadFor(ed, 'A2'), null);
+  assert.equal(centreSpreadFor(ed, 'A6'), null);
+});
+
+test('a section of 3, 6 or 10 pages has no centre spread: its middle pages do not face', () => {
+  assert.equal(centreSpreadFor(edition, 'B2'), null);
+  assert.equal(centreSpreadFor(edition, 'B3'), null);
+  for (const n of [6, 10]) {
+    const ed = pages(...Array.from({ length: n }, (_, i) => `A${i + 1}`));
+    for (const { folio } of ed) assert.equal(centreSpreadFor(ed, folio), null, `${folio} of ${n}`);
+  }
+});
+
+test('the order the pages come in does not change the centre', () => {
+  assert.deepEqual(centreSpreadFor([...edition].reverse(), 'A7'), { key: 'A6-A7', left: 'A6', right: 'A7' });
+});
+
+test('YBB, made as one document, may open any facing pair; a newspaper only its centre', () => {
+  const ybb = { siteId: 'your-bulletin-board', pages: edition };
+  const ext = { siteId: 'exponent-telegram', pages: edition };
+  assert.equal(madeAsOneDocument(ybb), true);
+  assert.equal(madeAsOneDocument(ext), false);
+  assert.equal(madeAsOneDocument(null), false);
+  assert.deepEqual(openableSpreadFor(ybb, 'A2'), { key: 'A2-A3', left: 'A2', right: 'A3' });
+  assert.deepEqual(openableSpreadFor(ybb, 'A7'), { key: 'A6-A7', left: 'A6', right: 'A7' });
+  assert.equal(openableSpreadFor(ext, 'A2'), null);
+  assert.deepEqual(openableSpreadFor(ext, 'A7'), { key: 'A6-A7', left: 'A6', right: 'A7' });
+  assert.equal(openableSpreadFor(ext, 'A1'), null);
+  assert.equal(openableSpreadFor(null, 'A6'), null);
 });
 
 // ── editionRun: a whole edition as one document (§10) ───────────────

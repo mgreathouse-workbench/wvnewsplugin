@@ -137,7 +137,8 @@ function createPagesView({ html, cx, fmt, ui }) {
     const inSpread = mineHeld && co.spread ? String(co.spread).replace('-', '–') : '';
     const inNoun = inSpread ? spreadNounOf(s, ed, spreads, co.spread) : '';
 
-    // The pair this row is half of, when the switch is on: the pages sit
+    // The pair this row may open as a spread with, when the switch is on: in
+    // a newspaper only a section's centre spread (decision 17). The pages sit
     // together, and the left one offers Open Spread.
     const pair = s.spreadsBeta && d.pairOf ? d.pairOf(p.folio) : null;
     const isLeft = !!pair && pair.left === p.folio;

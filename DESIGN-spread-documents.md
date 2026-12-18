@@ -2,6 +2,7 @@
 
 **Status:** Agreed. The InDesign spike ran on 2026-12-17: **go** (§5). Michael accepted all eleven decisions in §2 on 2026-12-17. Steps 3a and 3b are done (§8).
 §10 adds **YBB as one document**, a run of every page of the edition. Its spike is a go too, and Michael accepted its decisions 12–16 on 2026-12-17. Step 3a's code already handles a run.
+On 2026-12-18 Michael narrowed which pairs a newspaper opens as a spread: only a section's centre pages (decision 17).
 **Date:** 2026-12-17
 **Owner:** Michael Greathouse
 **Repos touched:** `mgreathouse-workbench/wvnewsplugin` only. The server stays as it is (one optional addition in §9).
@@ -11,10 +12,11 @@
 
 ## 1. What it does
 
-On the Pages tab, a facing pair such as A2|A3 gets **Open Spread**. The plugin checks
-out both pages, downloads both files, and opens **one** InDesign document with A2 on the
-left and A3 on the right, touching at the gutter the way they do on the press. You work
-across both pages in one window.
+On the Pages tab, a section's centre pair, such as A2|A3 of a 4-page section or A6|A7 of
+a 12-page one, gets **Open Spread** (decision 17). The plugin checks out both pages,
+downloads both files, and opens **one** InDesign document with the left page on the left
+and the right page on the right, touching at the gutter the way they do on the press. You
+work across both pages in one window. The examples below use A2|A3.
 
 **Check In** on the spread splits it back into the two single-page files and checks each
 one in as a new version.
@@ -40,6 +42,7 @@ afterwards see an ordinary single page.
 | 9 | **Rollout** | 0.4.0 after Dec 26. Setup → "Open facing pages as spreads (beta)", off by default. | The Dec 26 www build stays 0.3.1 and can't be affected. |
 | 10 | **What works inside a spread in the first version?** | Hand editing, check-in, and the placement features made page-aware in §6.3 (display ads, liners, Publish Ads, Refresh Artwork, labelled frames, the colour gate). **Paginate** and **Place snippet** say "Not available in a spread yet" until the §6.4 coordinate work is done. | Those two place at absolute coordinates and would land on the wrong page. Refusing is safe; fixing them is the biggest single piece of work. |
 | 11 | **Build and Rebuild** | Never make spreads. A page is always built as its own file, as today. | The build path is untouched, and none of its `pages.item(0)` code has to change. |
+| 17 | **Which pairs open as a spread?** *(Michael, 2026-12-18)* | In a newspaper, **only each section's centre pair**: A6\|A7 of 12 pages, A4\|A5 of 8, B2\|B3 of a 4-page B. A section whose middle two pages don't face (3, 6 or 10 pages) has none. A paper made as one document (YBB, decision 13) keeps every facing pair, and Open All Pages. `spreadPairs.openableSpreadFor`. | The centre pages are the only pair in a newspaper that can run as a spread. Every other pair still shows as facing on the Page Grid (decision 1) but opens one page at a time. |
 
 ---
 
@@ -119,6 +122,8 @@ name. §6 lists every place that has to change.
 
 - **Pages list:** rows grouped in facing pairs. The even page of a pair gets **Open
   Spread** beside Open, shown only when the Setup switch is on and both pages have files.
+  Since decision 17 that is only a section's centre pair in a newspaper, and every pair in
+  YBB.
 - **Checked out:** one row per spread, "A2–A3 · Spread · Open in InDesign · 74 min left",
   with Show and Check In.
 - **Pages tab badge:** still counts pages, so a spread counts 2.
@@ -543,6 +548,13 @@ edition (step 4):
      write over the saved work. Single pages already had this; a separate task.
    - **Not covered:** paid photos and featured listings in a run (YBB 12-17 has none), and
      the Details text of the YBB check-in.
+   - **Decision 17, 2026-12-18:** Open Spread in a newspaper is now only each section's
+     centre pair; YBB keeps every pair. `spreadPairs.centreSpreadFor` and
+     `openableSpreadFor` decide it for the panel and for `openSpread`, which refuses any
+     other pair: "Only the centre pages of a section run as a spread, so A2 opens on its
+     own." Tests: the new block in `tests/spread-pairs.test.js`, and centre and YBB cases in
+     `tests/pages-view.test.js` and `tests/spreads.test.js`, whose 6-page EXT fixture
+     became a 4-page section (centre A2|A3). 215 pass. Not yet seen in InDesign.
 7. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
    and auto check-in for spreads (decision 8).
 
@@ -555,9 +567,8 @@ Steps 1–6 are several working sessions, not one. Step 3 is the largest and ris
 - **Optional server addition:** a "release my own lock" endpoint (holder only, no new
   version) would make every fallback in decision 6 clean. It isn't needed for the first
   version.
-- **Unnatural spreads:** does anyone need a spread that isn't a natural pair, such as a
-  back page facing the next section's front? Proposed: no. A tab's centre spread (A6|A7 of
-  a 12-pager) is already a natural pair.
+- **Unnatural spreads:** answered by decision 17. A newspaper opens only its sections'
+  centre pairs, and nothing that isn't a natural pair opens as a spread.
 - **One sheet for a double truck:** does the printer want a single two-page PDF for a
   double truck? Out of scope here; page files stay single.
 

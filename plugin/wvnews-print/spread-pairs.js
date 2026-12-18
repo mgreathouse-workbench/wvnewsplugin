@@ -11,11 +11,15 @@
 // facingUnits() is a straight port and must stay one: change the rule in both
 // places or neither. tests/spread-pairs.test.js carries the platform's cases.
 //
+// Which of those pairs may open as one spread document is narrower: see
+// openableSpreadFor() below (DESIGN-spread-documents.md, decision 17).
+//
 // Required only by app.js, which hands it to the Pages feature and view (see
-// the rule in app.js's header). It requires nothing but color-placement.js,
-// which sits beside it at the plugin root.
+// the rule in app.js's header). It requires nothing but color-placement.js and
+// config.js, which sit beside it at the plugin root.
 
 const { parseFolio } = require('./color-placement.js');
+const { CONFIG } = require('./config.js');
 
 // pages: [{ folio, … }] in edition order.
 // → [{ key, left: page|null, right: page|null }]
@@ -81,6 +85,42 @@ function spreadFor(pages, folio) {
   return null;
 }
 
+// The centre spread of a folio's section, or null: its middle two pages, A6|A7
+// of a 12-page section. In a newspaper that is the one facing pair printed
+// side by side on a single sheet, so the only pair that can run as a spread
+// (decision 17). Each section has its own: A4|A5 of an 8-page A, B2|B3 of a
+// 4-page B. A section of 6 or 10 pages has none, since its middle two pages
+// (A3 and A4 of 6) do not face each other, and nor does one of 3.
+//
+// pages, folio and the result as spreadFor's.
+function centreSpreadFor(pages, folio) {
+  const pair = spreadFor(pages, folio);
+  if (!pair) return null;
+  const left = parseFolio(pair.left);
+  let last = 0;
+  for (const page of pages) {
+    const f = parseFolio(page && page.folio);
+    if (f && f.section === left.section && f.num > last) last = f.num;
+  }
+  return left.num * 2 === last ? pair : null;
+}
+
+// A paper made as one document, such as YBB (config.js ONE_DOCUMENT_SITES,
+// decision 13).
+function madeAsOneDocument(edition) {
+  return !!edition && (CONFIG.ONE_DOCUMENT_SITES || []).includes(edition.siteId);
+}
+
+// The pair a page may open with as one spread document, or null. A paper made
+// as one document may open any facing pair; a newspaper only a section's
+// centre spread (decision 17).
+//
+// edition: { siteId, pages: [{ folio, … }] }. The result as spreadFor's.
+function openableSpreadFor(edition, folio) {
+  if (!edition) return null;
+  return madeAsOneDocument(edition) ? spreadFor(edition.pages, folio) : centreSpreadFor(edition.pages, folio);
+}
+
 // The whole edition as one run of pages, for a paper made as one document
 // (DESIGN-spread-documents.md §10): every page in edition order, and which of
 // them face each other in it. Null for fewer than two pages.
@@ -96,4 +136,4 @@ function editionRun(pages) {
   return { key: `${folios[0]}-${folios[folios.length - 1]}`, folios, facings };
 }
 
-module.exports = { facingUnits, spreadFor, editionRun };
+module.exports = { facingUnits, spreadFor, centreSpreadFor, madeAsOneDocument, openableSpreadFor, editionRun };

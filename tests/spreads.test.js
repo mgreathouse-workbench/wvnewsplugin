@@ -16,7 +16,8 @@ const spreadPairs = require('../plugin/wvnews-print/spread-pairs.js');
 
 const ED = 'EXT_121826';
 const ED_EXT = ED;
-const FOLIOS_EXT = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'];
+// A 4-page section: A2|A3 is its centre spread, the one a newspaper opens.
+const FOLIOS_EXT = ['A1', 'A2', 'A3', 'A4'];
 const later = () => new Date(Date.now() + 60 * 60000).toISOString();
 const brian = () => ({ displayName: 'Brian', expiresAt: later() });
 const bytesOf = (n) => ({ byteLength: n });
@@ -176,6 +177,22 @@ test('Open Spread on a page with no partner says so and touches nothing', async 
   const { pages, calls } = world(t);
   await assert.rejects(pages.openSpread('A1'), /A1 has no facing page/);
   assert.deepEqual(calls, []);
+});
+
+test('a newspaper opens only the centre spread: any other pair is refused, touching nothing', async (t) => {
+  const twelve = Array.from({ length: 12 }, (_, i) => `A${i + 1}`);
+  const { pages, calls } = world(t, { folios: twelve, versions: Object.fromEntries(twelve.map((f) => [f, 2])) });
+  await assert.rejects(pages.openSpread('A2'), /Only the centre pages of a section run as a spread, so A2 opens on its own\./);
+  await assert.rejects(pages.openSpread('A9'), /so A9 opens on its own/);
+  assert.deepEqual(calls, []);
+  assert.equal(await pages.openSpread('A7'), 'A6–A7 is open in InDesign as one spread.');
+  assert.ok(calls.includes('assemble A6-A7'));
+});
+
+test('YBB, made as one document, may still open any facing pair', async (t) => {
+  const { pages, calls } = ybb(t);
+  assert.equal(await pages.openSpread('A2'), 'A2–A3 is open in InDesign as one spread.');
+  assert.ok(calls.includes('assemble A2-A3'));
 });
 
 test('the partner is locked: the free page opens alone, and the locked one is never asked for', async (t) => {
@@ -397,14 +414,14 @@ test('the second upload loses its lock: the first page is in, and the message sa
 
 test('Check In All sends a spread once, as a spread, alongside single pages', async (t) => {
   const { pages, calls } = await withSpread(t);
-  await pages.open('A5');
+  await pages.open('A4');
   calls.length = 0;
   const r = await pages.checkinAll();
   assert.deepEqual(calls.filter((c) => /^(split|checkin|save)/.test(c)), [
-    'split A2-A3 A2+A3', 'checkin A2', 'checkin A3', `save wv_${ED}_A5.indd`, 'checkin A5',
+    'split A2-A3 A2+A3', 'checkin A2', 'checkin A3', `save wv_${ED}_A4.indd`, 'checkin A4',
   ]);
   assert.equal(r.text, 'Checked in 3 pages.');
-  assert.equal(r.details, 'A2 → v7\nA3 → v5\nA5 → v3');
+  assert.equal(r.details, 'A2 → v7\nA3 → v5\nA4 → v3');
 });
 
 test('a lock broken while the spread is open says what to do with the spread', async (t) => {

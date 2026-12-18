@@ -1,5 +1,6 @@
 // The Pages tab and Setup for spreads (DESIGN-spread-documents.md §4, §10.4,
-// decisions 9 and 13): the Setup switch, Open Spread on a facing pair, Open
+// decisions 9, 13 and 17): the Setup switch, Open Spread on a newspaper's centre
+// pair and on any YBB pair, Open
 // All Pages for a paper made as one document, and a spread you hold as one
 // row under Checked out. The views are pure functions of state, rendered to
 // text here.
@@ -23,7 +24,8 @@ const deps = { ...h, fmt, ui, foliosOf: () => [], previewEditionId: () => '' };
 const pagesView = createPagesView(deps);
 const setupView = createSetupView(deps);
 
-const EXT = { id: 'EXT_121826', siteId: 'exponent-telegram', folios: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'] };
+// A 4-page section, whose centre spread is A2|A3.
+const EXT = { id: 'EXT_121826', siteId: 'exponent-telegram', folios: ['A1', 'A2', 'A3', 'A4'] };
 const YBB = { id: 'YBB_121726', siteId: 'your-bulletin-board', folios: Array.from({ length: 12 }, (_, i) => `A${i + 1}`) };
 const later = () => new Date(Date.now() + 74 * 60000 + 30000).toISOString();
 const mine = () => ({ email: 'me', expiresAt: later() });
@@ -40,8 +42,8 @@ function pagesOf(ed, { beta = false, files = {}, checkouts = {}, spreads = {}, o
   const d = {
     heldFor: (editionId) => Object.values(s.checkouts).filter((c) => c.editionId === editionId),
     spreadsFor: (editionId) => Object.values(s.spreads).filter((sp) => sp.editionId === editionId),
-    pairOf: (folio) => spreadPairs.spreadFor(s.edition.pages, folio),
-    oneDocument: CONFIG.ONE_DOCUMENT_SITES.includes(ed.siteId),
+    pairOf: (folio) => spreadPairs.openableSpreadFor(s.edition, folio),
+    oneDocument: spreadPairs.madeAsOneDocument(s.edition),
   };
   return h.render(pagesView.render(s, d));
 }
@@ -97,27 +99,38 @@ test('turning the switch on is kept for the next panel and the next InDesign', (
 
 // ── Open Spread ────────────────────────────────────────────────────
 
-test('with the switch on, the left page of each facing pair offers Open Spread, and the pair sits together', () => {
+test('with the switch on, the left page of the centre spread offers Open Spread, and the pair sits together', () => {
   const out = pagesOf(EXT, { beta: true });
-  // A1 is a front and A6 the back page of a 6-pager: neither faces anything.
+  // A1 is the front and A4 the back page of a 4-pager: neither faces anything.
   assert.match(rowOf(out, 'A2'), /data-action="openSpread" data-arg="A2"/);
-  assert.match(rowOf(out, 'A4'), /data-action="openSpread" data-arg="A4"/);
-  for (const f of ['A1', 'A3', 'A5', 'A6']) assert.doesNotMatch(rowOf(out, f), /openSpread/, f);
-  assert.equal(count(out, 'row--pair-left'), 2);
+  for (const f of ['A1', 'A3', 'A4']) assert.doesNotMatch(rowOf(out, f), /openSpread/, f);
+  assert.equal(count(out, 'row--pair-left'), 1);
   assert.match(rowOf(out, 'A2'), /title="Check out A2 and A3 and open them in InDesign as one spread"/);
   // Each page can still be opened on its own.
-  assert.equal(count(out, 'data-action="openPage"'), 6);
+  assert.equal(count(out, 'data-action="openPage"'), 4);
+});
+
+test("a newspaper offers only each section's centre spread; YBB every facing pair", () => {
+  const ext = { ...EXT, folios: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'A11', 'A12', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6'] };
+  const out = pagesOf(ext, { beta: true });
+  // A6|A7 is the centre of 12 pages; a 6-page B section has none.
+  assert.equal(count(out, 'data-action="openSpread"'), 1);
+  assert.match(rowOf(out, 'A6'), /data-action="openSpread" data-arg="A6"/);
+  assert.equal(count(out, 'row--pair-left'), 1);
+
+  const ybb = pagesOf(YBB, { beta: true });
+  for (const f of ['A2', 'A4', 'A6', 'A8', 'A10']) assert.match(rowOf(ybb, f), new RegExp(`data-action="openSpread" data-arg="${f}"`), f);
+  assert.equal(count(ybb, 'data-action="openSpread"'), 5);
 });
 
 test('no Open Spread while either page has no file yet, or while you hold either page', () => {
+  assert.match(rowOf(pagesOf(EXT, { beta: true }), 'A2'), /openSpread/);
   const noFile = pagesOf(EXT, { beta: true, files: { A3: { currentVersion: 0 } } });
   assert.doesNotMatch(rowOf(noFile, 'A2'), /openSpread/);
-  assert.match(rowOf(noFile, 'A4'), /openSpread/);
 
   const a3 = { [`${EXT.id}::A3`]: { editionId: EXT.id, folio: 'A3', fileName: `wv_${EXT.id}_A3.indd`, lock: mine() } };
   const holding = pagesOf(EXT, { beta: true, checkouts: a3 });
   assert.doesNotMatch(rowOf(holding, 'A2'), /openSpread/);
-  assert.match(rowOf(holding, 'A4'), /openSpread/);
 });
 
 // ── Open All Pages ─────────────────────────────────────────────────
