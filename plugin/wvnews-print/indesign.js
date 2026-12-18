@@ -5212,9 +5212,9 @@ function applyClassifiedAddOns(doc, story, adPara) {
 // rest. → the names of any it refused.
 //
 // The insets and spacing carry their unit. InDesign reads a bare number in
-// the document's ruler units, and the YBB template is in inches: 3 and 6
-// came out as a 3in inset and 6in above and below each featured ad (found
-// 2026-12-18 on a copy of a YBB page). Line weights are always points.
+// the document's ruler units, and the YBB and EXT templates are in inches:
+// 3 and 6 came out as 3in insets and 6in above and below each featured ad
+// (found 2026-12-18 on a copy of a YBB page). Line weights are always points.
 function setFeaturedBorder(para, doc, weightPt) {
   const refused = [];
   const set = (name, value) => {

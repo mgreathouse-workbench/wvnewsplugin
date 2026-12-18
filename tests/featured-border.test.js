@@ -70,7 +70,7 @@ const border = (weight) => ({
   paragraphBorderRightLineWeight: weight,
   paragraphBorderColor: { name: 'Black' },
   // With their unit: a bare number is read in the document's ruler units,
-  // inches on the YBB template.
+  // inches on the YBB and EXT templates.
   paragraphBorderTopOffset: '3pt',
   paragraphBorderBottomOffset: '3pt',
   paragraphBorderLeftOffset: '3pt',
