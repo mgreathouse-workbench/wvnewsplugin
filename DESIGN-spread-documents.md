@@ -580,7 +580,22 @@ edition (step 4):
        after a look: not if someone else holds the page, and not if it has been checked in
        since. Then the record goes, and the message says where your saved copy is.
    - **Jump Page is still there:** Budget → a story → Jump (Capture, Drop Jump), and Build's
-     automatic jump page for a snippet with `jumpstory-N` wells. Not yet tested.
+     automatic jump page for a snippet with `jumpstory-N` wells.
+   - **Jumps, two fixes (found testing Capture and Drop Jump on EXT Dec 18, A3 → A10):**
+     - The jump line did not print. Capture cut the story at the frame's last visible
+       character and then added "See SLUG, [DESTPAGE]", so all of that line sat in overset.
+       Build's automatic jump added its line the same way. Now both move the cut back a
+       sentence at a time, sending that text to the jump page too, until the line shows
+       (`fitJumpLine`). A frame too short for even that keeps its first sentence, and
+       Capture warns that the line is overset.
+     - Jumps printed InDesign's page name, which in a page's own file is only the number:
+       "(Continued from Page 3)", "See JUMPTEST, 10". The manual jump now prints the folio,
+       "(Continued from Page A3)" and "See JUMPTEST, A10", as Build's automatic jump already
+       did, and the panel's messages name folios too. This undoes a 0.4.0 choice that kept the
+       page name for the printed line.
+     - Drop Jump at first seemed to do nothing. InDesign's floating Contextual Task Bar, shown
+       under a selected frame, sat over the panel's lower left corner and took the clicks.
+       Not a plugin fault: dock the panel, or turn the bar off under Window.
    - **Seen in InDesign (0.4.1, staging):** with the switch off, YBB 12-17 offered Open All
      Pages and no Open Spread, and Open on A6 opened A1–A12 as one document. InDesign was
      quit with it checked out and started again, twice: the panel went straight back to
@@ -588,9 +603,17 @@ edition (step 4):
      Reopen and Check In, and said so in a note. Reopen opened the saved file from the
      plugin's folder, with no download. After the second restart Check In split the saved
      file and sent all 12 pages (A1 v4 … A12 v3) without the window being opened.
-   - **Not yet seen in InDesign:** the new single-page message, and a lapsed lock taken
-     back (it needs a lock left to run out for 90 minutes). Both are covered by tests.
-   - Tests: 227 pass.
+   - **Seen in InDesign, later the same day:** Place Classifieds on A10 said "Placed 14
+     classifieds on A10, in a new one-column block." With the jump fixes, Capture on A3 left
+     nothing in overset: the cut moved back from character 519 to 379 in one frame and from
+     692 to 552 in a taller one, and "See JUMPTEST, [DESTPAGE]" was the frame's last visible
+     line. Drop Jump on A10 wrote "(Continued from Page A3)" and patched A3's line to "See
+     JUMPTEST, A10"; the text on the two pages put together was the whole story, nothing lost
+     or repeated. The panel said "now jumps A3 → A10". Build's automatic jump uses the same
+     fit and is covered by tests, but was not run in InDesign.
+   - **Not yet seen in InDesign:** a lapsed lock taken back (it needs a lock left to run out
+     for 90 minutes). It is covered by tests.
+   - Tests: 238 pass.
 8. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
    and auto check-in for spreads (decision 8).
 

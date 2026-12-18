@@ -287,10 +287,17 @@ function createBudget(ctx) {
         assetId: a.id, headline: a.headline, capturedAt: Date.now(),
       };
       store.set({ pendingJump: persist.pendingJump });
+      const from = c.sourceFolio || c.sourcePage;
+      // turnlineFits is false only when the jump line went on but is still
+      // overset after giving up every sentence it could (a very short frame).
+      const shows = c.turnlinePlaced && c.turnlineFits !== false;
+      let details = '';
+      if (!c.turnlinePlaced) details = 'The jump line could not be added to the end of the source frame. Add it by hand.';
+      else if (!shows) details = `The jump line is in overset text on ${from}, so it will not print. Make the frame taller or cut the story above it.`;
       return {
-        kind: c.turnlinePlaced ? 'success' : 'warning',
-        text: `Captured ${c.overflowChars} characters from ${c.sourcePage}. Open the destination page, select its body frame, and click Drop Jump.`,
-        details: c.turnlinePlaced ? '' : 'The jump line could not be added to the end of the source frame. Add it by hand.',
+        kind: shows ? 'success' : 'warning',
+        text: `Captured ${Number(c.overflowChars).toLocaleString()} characters from ${from}. Open the destination page, select its body frame, and click Drop Jump.`,
+        details,
       };
     });
   }
@@ -311,7 +318,7 @@ function createBudget(ctx) {
       store.set({ pendingJump: null });
       return {
         kind: r.patchedInDoc ? 'success' : 'warning',
-        text: `“${pending.headline}” now jumps ${pending.sourcePage} → ${r.destPage} as ${pending.slug}.`,
+        text: `“${pending.headline}” now jumps ${pending.sourceFolio || pending.sourcePage} → ${r.destFolio || r.destPage} as ${pending.slug}.`,
         details: r.patchedInDoc ? '' : 'The source turnline still reads [DESTPAGE] — its document was not open.',
       };
     });
