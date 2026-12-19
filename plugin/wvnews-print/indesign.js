@@ -2022,6 +2022,52 @@ function fitJumpLine(story, fullText, bodyEnd, maxSteps = 80) {
   return { end, fits: !storyOverset(story) };
 }
 
+// The slug as both ends of a jump print it: "See DATA CENTER, A11" on the
+// source page and "DATA CENTER" over the continuation on the jump page.
+// A jump header (the slug, then "(Continued from Page A3)") is a label, not
+// copy: it breaks only between words. In the jump page's one-column header
+// frame the keyword style hyphenated "DATA CENTER" as "DATA CEN- / TER"
+// (staging, 2026-12-18). `text` is a story or a run of one; its first two
+// paragraphs are the header.
+function keepHeaderWhole(text) {
+  try {
+    const paras = text.paragraphs;
+    for (let i = 0; i < 2 && i < paras.length; i++) paras.item(i).hyphenation = false;
+  } catch { /* hyphenated, but printed */ }
+}
+
+function jumpSlug(slug) {
+  return String(slug || 'CONTINUED').trim().toUpperCase().replace(/[^A-Z0-9 -]/g, '') || 'CONTINUED';
+}
+
+// How much of a story its frame prints: { shown, total } characters. A
+// story an ad's text wrap pushes out of its frame shows 0 of all of them.
+// The frame asked about is the story's last one, where overset text begins.
+function shownLength(story, frame) {
+  try { story.recompose(); } catch {}
+  let total = 0;
+  try { total = String(story.contents || '').length; } catch {}
+  let over = false;
+  try { over = !!story.overflows; } catch {}
+  if (!over) return { shown: total, total };
+  let last = frame;
+  try { const tc = story.textContainers; if (tc && tc.length) last = tc[tc.length - 1]; } catch {}
+  let shown = 0;
+  try {
+    const lc = last.lines.length;
+    if (lc > 0) {
+      const line = last.lines.item(lc - 1);
+      shown = line.characters.item(line.characters.length - 1).index + 1;
+    }
+  } catch { try { shown = last.characters.length; } catch {} }
+  return { shown: Math.max(0, Math.min(shown, total)), total };
+}
+
+const firstWords = (s, n = 6) => {
+  const w = String(s || '').replace(/\s+/g, ' ').trim().split(' ');
+  return w.length > n ? `${w.slice(0, n).join(' ')}…` : w.join(' ');
+};
+
 // Cross-document Dead Drop — phase 1: capture the source.
 //
 // Production Blox convention: the source page has the body frame AND
@@ -2347,6 +2393,7 @@ async function completeJumpToFrame(pending, styleMap) {
           } catch (e) {
             console.warn('[wvnews-print] dest body styling failed:', e);
           }
+          keepHeaderWhole(dStory);
 
           // Patch the [DESTPAGE] placeholder in the source doc's
           // turnline. We look for the exact "See SLUG, [DESTPAGE]"
@@ -2503,6 +2550,7 @@ async function threadAndJump(slug, styleMap) {
                 destFirstRun.paragraphs.item(1).applyParagraphStyle(ctStyle, true);
               }
             } catch { /* best-effort */ }
+            keepHeaderWhole(destFirstRun);
           }
 
           resolve({
@@ -4264,7 +4312,9 @@ function applyParaStyleByKey(doc, frame, styleKey, styleMap) {
 // (JTL Jump Turnline), move the cut back until that line shows
 // (fitJumpLine), and return the overflow text for the jump page.
 // Returns '' when nothing overflows. (Mirrors captureSourceForJump.)
-function captureOverflow(doc, frame, styleMap, slug, destFolio) {
+// `warn` gets a line for the build summary when the jump line cannot be made
+// to show, which is otherwise only in the UXP log.
+function captureOverflow(doc, frame, styleMap, slug, destFolio, warn = null) {
   let overflows = false;
   try { overflows = frame.overflows; } catch {}
   if (!overflows) return '';
@@ -4301,7 +4351,7 @@ function captureOverflow(doc, frame, styleMap, slug, destFolio) {
   const bodyEnd = story.contents.length;
   let end = bodyEnd;
   try {
-    const safeSlug = String(slug || 'CONTINUED').trim().toUpperCase().replace(/[^A-Z0-9 -]/g, '') || 'CONTINUED';
+    const safeSlug = jumpSlug(slug);
     story.insertionPoints.lastItem().contents = '\r' + `See ${safeSlug}, ${destFolio}`;
     try {
       const stName = (styleMap && styleMap.paragraph && styleMap.paragraph.jumpOut) || 'JTL Jump Turnline';
@@ -4310,25 +4360,96 @@ function captureOverflow(doc, frame, styleMap, slug, destFolio) {
     } catch { /* the line still goes on unstyled */ }
     const fit = fitJumpLine(story, fullText, bodyEnd);
     end = fit.end;
-    if (!fit.fits) console.warn(`[wvnews-print] jump: "See ${safeSlug}, ${destFolio}" is still overset; make room for it by hand.`);
+    if (!fit.fits) {
+      console.warn(`[wvnews-print] jump: "See ${safeSlug}, ${destFolio}" is still overset; make room for it by hand.`);
+      if (warn) warn(`JUMP LINE HIDDEN — "See ${safeSlug}, ${destFolio}" is in overset text, so it will not print. `
+        + 'Make the story\'s frame deeper, or cut the story above it.');
+    }
   } catch {}
   return fullText.slice(end).replace(/^\s+/, '');
 }
 
 // Fill a jumplanding page's `jumpstoryN` / `jumpheadlineN` slots from the
 // queue of captured overflows.
-function fillJumpLanding(doc, page, spread, jumpQueue, styleMap) {
+//
+// Each continuation is headed as the manual Drop Jump heads one: the slug
+// the source page's "See DATA CENTER, A11" names (JC1 Continued Keyword),
+// then "(Continued from Page A3)" (JC2 Continued). Two jumps from one page
+// read alike without the slug. The header goes in `jumpheadlineN`, grown to
+// fit both lines, or at the top of the well when the snippet has none.
+//
+// Then it checks that each continuation prints, and says so in the build
+// summary when it does not (found on staging, 2026-12-18): a full-page ad's
+// text wrap had pushed every line out of the wells, and stories longer than
+// their wells ran into overset, while Build reported them "filled".
+function fillJumpLanding(doc, page, spread, jumpQueue, styleMap, { diag = null, folio = '' } = {}) {
   const containers = [page, spread];
   const find = (name) => { for (const c of containers) { const f = frameByLabelOrName(c, name); if (f) return f; } return null; };
+  const say = (line) => { console.log(`[wvnews-print] ${line}`); if (diag) diag.push(line); };
+  const here = folio || 'the jump page';
+  const sp = (styleMap && styleMap.paragraph) || {};
+  const styleParas = (story, names) => {
+    try {
+      const paras = story.paragraphs;
+      for (let i = 0; i < names.length && i < paras.length; i++) {
+        if (!names[i]) continue;
+        const st = doc.paragraphStyles.itemByName(names[i]);
+        if (st && st.isValid) paras.item(i).applyParagraphStyle(st, true);
+      }
+    } catch { /* the words still print, unstyled */ }
+  };
+  const kwStyle = sp.jumpInKeyword || 'JC1 Continued Keyword';
+  const ctStyle = sp.jumpIn || 'JC2 Continued';
   let filled = 0;
   for (let n = 1; jumpQueue.length && n <= 20; n++) {
     const bodyBox = find('jumpstory' + n) || find('jumpstory-' + n);
     if (!bodyBox) continue;
     const item = jumpQueue.shift();
-    try { applyAutoColumns(doc, bodyBox); setFieldText(doc, bodyBox, item.text); } catch {}
+    const slug = jumpSlug(item.slug);
+    const from = item.sourceFolio || '?';
+    const header = [slug, `(Continued from Page ${from})`];
     const headBox = find('jumpheadline' + n) || find('jumpheadline-' + n);
-    if (headBox) { try { setFieldText(doc, headBox, `Continued from Page ${item.sourceFolio}`); } catch {} }
+    try {
+      applyAutoColumns(doc, bodyBox);
+      if (headBox) {
+        setFieldText(doc, bodyBox, item.text);
+      } else {
+        let own = '';
+        try { own = bodyBox.parentStory.paragraphs.item(0).appliedParagraphStyle.name; } catch {}
+        const bodyStyle = own || sp.body || 'BCJ Body Copy Justified';
+        setFrameText(bodyBox, `${header.join('\r')}\r\r${item.text}`);
+        styleParas(bodyBox.parentStory, [kwStyle, ctStyle, bodyStyle, ...String(item.text).split('\r').map(() => bodyStyle)]);
+        keepHeaderWhole(bodyBox.parentStory);
+      }
+    } catch {}
+    if (headBox) {
+      try {
+        setFrameText(headBox, header.join('\r'));
+        styleParas(headBox.parentStory, [kwStyle, ctStyle]);
+        keepHeaderWhole(headBox.parentStory);
+        // One line deep in the snippet; the slug makes it two. Grown
+        // downward, its text wrap moves the continuation down with it.
+        const id = host();
+        const tfp = headBox.textFramePreferences;
+        tfp.autoSizingReferencePoint = id.AutoSizingReferenceEnum.TOP_LEFT_POINT;
+        tfp.autoSizingType = id.AutoSizingTypeEnum.HEIGHT_ONLY;
+      } catch {}
+    }
     filled++;
+    const { shown, total } = shownLength(bodyBox.parentStory, bodyBox);
+    const what = `"${slug}" from ${from}`;
+    if (total && shown === 0) {
+      say(`JUMP HIDDEN — none of ${what} shows in jumpstory${n} on ${here}. Something covers the `
+        + `well (an ad's text wrap?), so readers sent here by "See ${slug}, ${here}" find nothing.`);
+    } else if (shown < total) {
+      say(`JUMP OVERSET — ${(total - shown).toLocaleString()} of ${total.toLocaleString()} characters of ${what} `
+        + `do not fit jumpstory${n} on ${here}. Make the well deeper, or cut the story.`);
+    }
+  }
+  for (const item of jumpQueue) {
+    say(`JUMP NOT PLACED — no jumpstory well left on ${here} for "${jumpSlug(item.slug)}" from `
+      + `${item.sourceFolio || '?'} (${String(item.text || '').length.toLocaleString()} characters). `
+      + `${item.sourceFolio || 'Its page'} still says "See ${jumpSlug(item.slug)}, ${here}".`);
   }
   console.log(`[wvnews-print] jumplanding: filled ${filled} continuation(s), ${jumpQueue.length} left over`);
   return filled;
@@ -4441,6 +4562,17 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
   if (headlineBox) {
     setField('kicker',    asset.kicker);
     setField('headline',  asset.headline);
+    // A headline longer than its frame loses its last words to overset, and
+    // nothing on the page shows it (two on A3 on staging, 2026-12-18).
+    if (asset.headline && headlineBox.parentStory) {
+      const { shown, total } = shownLength(headlineBox.parentStory, headlineBox);
+      if (shown < total) {
+        const line = `HEADLINE CUT OFF — "${firstWords(asset.headline)}" shows ${shown} of ${total} characters `
+          + `in its frame on ${opts.folio || 'this page'}. Shorten it, or make the headline frame bigger.`;
+        console.warn(`[wvnews-print] ${line}`);
+        if (opts.diag) opts.diag.push(line);
+      }
+    }
     setField('deck',      asset.deck);
     setField('pullquote', asset.pullquote);
     // Byline: split on commas → BY1 Byline 1 (first paragraph) + BY2
@@ -4494,7 +4626,8 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
       // capture the overflow + turnline and queue the continuation.
       if (opts.jumpQueue && opts.jumpFolio) {
         const slug = String(asset.slug || asset.headline || '').split(/\s+/).slice(0, 2).join(' ');
-        const overflow = captureOverflow(doc, bodyBox, styleMap, slug, opts.jumpFolio);
+        const overflow = captureOverflow(doc, bodyBox, styleMap, slug, opts.jumpFolio,
+          (line) => { if (opts.diag) opts.diag.push(line); });
         if (overflow) {
           opts.jumpQueue.push({ slug, text: overflow, sourceFolio: opts.folio || '' });
           console.log(`[wvnews-print] jump: ${asset.id} overflows -> "See ${slug}, ${opts.jumpFolio}" (${overflow.length} chars queued)`);
@@ -5542,7 +5675,7 @@ async function placeAssetsForPage(edition, page, doc, styleMap, jumpCtx = {}, pl
       } else if (a.kind === 'story') {
         content.frameKey = `story-${++autoStoryIdx}`;
       }
-      if (a.kind === 'story')       await placeStoryAsset(pageObj, spread, content, styleMap, { storyBoxes, used: usedBoxes, jumpQueue: jumpCtx.jumpQueue, jumpFolio: jumpCtx.jumpFolio, folio: page.folio });
+      if (a.kind === 'story')       await placeStoryAsset(pageObj, spread, content, styleMap, { storyBoxes, used: usedBoxes, jumpQueue: jumpCtx.jumpQueue, jumpFolio: jumpCtx.jumpFolio, folio: page.folio, diag: jumpCtx.diag || null });
       else if (a.kind === 'order')  await placeOrderAsset(pageObj, spread, content);
       else if (a.kind === 'classified') { classifiedItems.push(content); }
       else if (a.kind === 'obituary') await placeObituaryAsset(pageObj, spread, content);
@@ -5566,12 +5699,60 @@ async function placeAssetsForPage(edition, page, doc, styleMap, jumpCtx = {}, pl
   return { placed, missed, classifiedIds };
 }
 
+// Which pages a build run makes, in what order, and where their jumps land.
+// `only` (folios) builds just those pages; the rest of the edition is still
+// read, to find its jump page. Rebuilt on its own, a page that jumps used to
+// lose its jump: with no jump page in the run, its stories were cut off with
+// no "See …" line and no word of it (staging, 2026-12-18). Order: every
+// non-jump page first, in document order, then the jump page(s), so the
+// captured overflows are queued before they are poured in.
+function planBuildRun(allPages, isJumpPage, only = null) {
+  const pages = Array.isArray(only) && only.length ? allPages.filter((p) => only.includes(p.folio)) : allPages;
+  const jumpPg = allPages.find(isJumpPage);
+  const order = [];
+  for (let i = 0; i < pages.length; i++) if (!isJumpPage(pages[i])) order.push(i);
+  for (let i = 0; i < pages.length; i++) if (isJumpPage(pages[i])) order.push(i);
+  return {
+    pages, order,
+    partial: pages.length < allPages.length,
+    jumpFolio: jumpPg ? jumpPg.folio : '',
+    jumpInRun: !!jumpPg && pages.includes(jumpPg),
+  };
+}
+
+// Build-summary lines for a page whose jump this run builds only one end of.
+//  - A page that jumps, built without its jump page: its stories end in
+//    "See SLUG, A11" as in a full build, and A11 keeps what it had. Takes
+//    that page's continuations off the queue; nothing in this run pours them.
+//  - The jump page, built without the pages that jump to it: it gets none of
+//    their continuations. Said rather than refused: a broken jump page can
+//    still be rebuilt, and its earlier versions keep what it had.
+function jumpRunNotes(run, folio, isJump, queue) {
+  const lines = [];
+  if (!run.jumpFolio) return lines;
+  if (!isJump && !run.jumpInRun) {
+    for (const item of queue.splice(0)) {
+      lines.push(`JUMP NOT UPDATED — the rest of "${jumpSlug(item.slug)}" `
+        + `(${String(item.text || '').length.toLocaleString()} characters) belongs on ${run.jumpFolio}, which was not rebuilt. `
+        + 'Rebuild All Pages, or use Capture and Drop Jump to replace it there.');
+    }
+  }
+  if (isJump && run.partial) {
+    lines.push(`JUMP PAGE REBUILT ON ITS OWN — ${folio} gets continuations only from pages rebuilt with it, `
+      + `so ${queue.length ? 'only theirs are' : 'none are'} on it now. Rebuild All Pages to pour them all in; `
+      + 'the ones it had are in its earlier versions on the website.');
+  }
+  return lines;
+}
+
 // Build every page in an edition and check each one in to the website
 // (Firebase Storage) as a new version — no local TCMS folder. onProgress
 // ({ folio, index, total, phase }) fires as each page moves through
 // checkout→create→place→save(check-in). Returns
 // { results:[{folio, placed, saved, version?, error?}], built, failed }.
-async function buildEditionPages(edition, snippetsById, onProgress) {
+// `only` (folios) builds just those pages, as the panel's one-page Rebuild
+// does. The rest of the edition is still read, to find its jump page.
+async function buildEditionPages(edition, snippetsById, onProgress, { only = null } = {}) {
   const id = host();
   console.log('[wvnews-print] ===== BUILD DIAG v3 — story-box diagnostics ACTIVE =====');
   if (!edition || !Array.isArray(edition.pages)) {
@@ -5609,30 +5790,23 @@ async function buildEditionPages(edition, snippetsById, onProgress) {
     'template=', (templateEntry && templateEntry.nativePath) || '(blank docs)',
     'styleMap=', styleMap ? (styleMap.id || 'loaded') : '(none)');
 
-  const pages = edition.pages;
-  const results = [];
-  const notify = (folio, index, phase) => {
-    try { onProgress && onProgress({ folio, index, total: pages.length, phase }); } catch {}
-  };
-
-  // Auto-jump wiring: find the jump-landing page (its snippet carries
-  // `jumpstory-N` wells, surfaced as jumpSlots on the record). Source
-  // stories that overflow push their tails into a shared queue with a
-  // "See SLUG, <jumpFolio>" turnline; the jump page is built LAST so the
-  // queue is full when fillJumpLanding pours the continuations in.
+  // Auto-jump wiring: the jump-landing page is the one whose snippet carries
+  // `jumpstory-N` wells (jumpSlots on the record). Source stories that
+  // overflow push their tails into a shared queue with a "See SLUG, <jumpFolio>"
+  // turnline; the jump page is built LAST so the queue is full when
+  // fillJumpLanding pours the continuations in. See planBuildRun.
   const isJumpPage = (pg) => {
     const sn = pg.snippetId && snippetsById ? snippetsById[pg.snippetId] : null;
     return !!(sn && Number(sn.jumpSlots) > 0);
   };
+  const run = planBuildRun(edition.pages, isJumpPage, only);
+  const { pages, order, jumpFolio } = run;
+  const results = [];
+  const notify = (folio, index, phase) => {
+    try { onProgress && onProgress({ folio, index, total: pages.length, phase }); } catch {}
+  };
   const jumpQueue = [];
-  const jumpPg = pages.find(isJumpPage);
-  const jumpFolio = jumpPg ? jumpPg.folio : '';
-  if (jumpFolio) console.log(`[wvnews-print] auto-jump: continuations land on page ${jumpFolio}`);
-  // Build order: every non-jump page first (in document order), then the
-  // jump page(s) last so captured overflows are available to pour in.
-  const order = [];
-  for (let i = 0; i < pages.length; i++) if (!isJumpPage(pages[i])) order.push(i);
-  for (let i = 0; i < pages.length; i++) if (isJumpPage(pages[i])) order.push(i);
+  if (jumpFolio) console.log(`[wvnews-print] auto-jump: continuations land on page ${jumpFolio}${run.jumpInRun ? '' : ' (not rebuilt in this run)'}`);
 
   for (const i of order) {
     const pg = pages[i];
@@ -5708,13 +5882,16 @@ async function buildEditionPages(edition, snippetsById, onProgress) {
         if (assetStats.placed) console.log(`[wvnews-print] placed ${assetStats.placed} asset(s) on ${pg.folio}, ${assetStats.missed} missed`);
       }
 
+      // A jump whose two ends this run does not build together.
+      diag.push(...jumpRunNotes(run, pg.folio, pgIsJump, jumpQueue));
+
       // Jump landing: pour any captured story tails into the page's
       // jumpstory-N / jumpheadline-N wells. Built last, so the queue holds
       // every overflow from the source pages.
       if (pgIsJump && jumpQueue.length) {
         const pageObj2 = doc.pages.item(0);
         const spread2 = (() => { try { return pageObj2.parent; } catch { return null; } })();
-        fillJumpLanding(doc, pageObj2, spread2, jumpQueue, styleMap);
+        fillJumpLanding(doc, pageObj2, spread2, jumpQueue, styleMap, { diag, folio: pg.folio });
       }
 
       stampFolio(doc, pg.folio, edition);
@@ -6138,5 +6315,5 @@ module.exports = {
   uiBrightness, groupStoryBlock, frameToJumpFrom,
   liveAreaOrigin, adSlotBounds,
   placeClassifiedSection, setFeaturedBorder,
-  anchorInlines, captureOverflow, previousBreak, // for their tests
+  anchorInlines, captureOverflow, previousBreak, fillJumpLanding, jumpSlug, placeStoryAsset, planBuildRun, jumpRunNotes, // for their tests
 };

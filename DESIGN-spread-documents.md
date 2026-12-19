@@ -611,9 +611,56 @@ edition (step 4):
      JUMPTEST, A10"; the text on the two pages put together was the whole story, nothing lost
      or repeated. The panel said "now jumps A3 → A10". Build's automatic jump uses the same
      fit and is covered by tests, but was not run in InDesign.
-   - **Not yet seen in InDesign:** a lapsed lock taken back (it needs a lock left to run out
-     for 90 minutes). It is covered by tests.
-   - Tests: 238 pass.
+   - **Rehearsal, EXT Dec 18 on staging (0.4.1):** news on A3 and jumplanding on a jump page,
+     then Rebuild All Pages, twice; 24 pages checked in each time. Build's automatic jump
+     worked: both long A3 stories were cut at a sentence and ended in a styled, visible "See
+     DATA CENTER, A12" / "See OCTOBER REVENUE, A12", and 4,273 and 3,660 characters went to
+     the jump page under "Continued from Page A3". It also showed five things, four now fixed:
+     - The jump page's continuations could not be seen, and nothing said so. On A12 the plan
+       put a full-page ad whose text wrap pushed every line out of the wells; on A11 (no ads)
+       both ran past their wells by 228 and 1,178 characters while two wells stayed empty.
+       Build logged "filled 2 continuations" both times. The build summary now says JUMP
+       HIDDEN, JUMP OVERSET (with the count) or JUMP NOT PLACED (more jumps than wells), and
+       on the source page JUMP LINE HIDDEN when its "See …" line cannot be made to show.
+     - Continuations were headed only "Continued from Page A3", so two jumps from one page
+       read alike. Build now heads each as Drop Jump does: the slug the source line names
+       (JC1 Continued Keyword), then "(Continued from Page A3)" (JC2 Continued), in
+       `jumpheadlineN` grown to fit both lines, or at the top of the well without one.
+     - Rebuild on one page lost the jump. Built alone, A3 had no jump page in its run, so
+       its stories were cut off with no "See …" line; A11 alone came out empty. Neither was
+       said. A one-page Rebuild now hands Build the whole edition and builds only that page
+       (`only`), so A3 keeps "See DATA CENTER, A11" and its summary says JUMP NOT UPDATED (the
+       rest is on A11, which was not rebuilt). The jump page alone says JUMP PAGE REBUILT ON
+       ITS OWN; it is warned, not refused, and its earlier versions keep what it had.
+     - Headlines longer than the news snippet's one-line headline frame lost their last
+       words with no word of it (both on A3). The summary now says HEADLINE CUT OFF.
+     - Not fixed, minor: a story with no frame to land in (B1's sports snippet) still counts
+       as placed in the log.
+   - **Seen in InDesign, the same afternoon:**
+     - A lapsed lock taken back. A11 was left checked out and InDesign quit at 13:47; it was
+       started again at 15:23, 95 minutes later. The log said "resuming for 1 held page" and
+       "A11: lock had run out, taken back". The panel came back on EXT Dec 18 by itself and
+       said "What you had checked out when InDesign closed is still yours: A11". Check In
+       sent it as v5 "from the file you saved".
+     - Rebuild All Pages with the fixes: 24 pages checked in. A11's continuations were headed
+       "DATA CENTER / (Continued from Page A3)" and "OCTOBER REVENUE / (Continued from Page
+       A3)" in JC1 and JC2, in `jumpheadline1` and `jumpheadline2`. The build summary said
+       JUMP OVERSET for both (335 of 4,273 and 1,285 of 3,660 characters; the headers now
+       take some of the well) and HEADLINE CUT OFF for both A3 headlines (53 of 81, 68 of
+       88). An inspected copy of each page gave the same counts.
+     - Two things that rebuild showed, since fixed:
+       - In the one-column header frame, "DATA CENTER" hyphenated as "DATA CEN- / TER". A jump
+         header's two paragraphs are now never hyphenated.
+       - The summary's first line read only "Built 24 pages and checked them in", in green.
+         The warnings were under Details, two lines at a time in a docked panel. The first
+         line now counts the warnings and names their pages, and Details lists them first.
+     - Both fixes seen in a second Rebuild All Pages (16:35):
+       - 24 pages checked in, with the same four warnings in the log.
+       - The panel's summary, orange: "Built 24 pages and checked them in. 4 warnings, on A3
+         and A11: see Details."
+       - A11's headers break between words: "DATA / CENTER" and "OCTOBER / REVENUE", with
+         hyphenation off in both paragraphs.
+   - Tests: 253 pass.
 8. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
    and auto check-in for spreads (decision 8).
 

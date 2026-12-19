@@ -229,9 +229,9 @@
     activePageLabel: () => folioOf(state.front) || '1',
     activeDocPageCount: () => 1,
     // building
-    buildEditionPages: async (edition, _snips, onProgress) => {
+    buildEditionPages: async (edition, _snips, onProgress, { only = null } = {}) => {
       const results = [];
-      const pages = edition.pages || [];
+      const pages = (edition.pages || []).filter((p) => !only || only.includes(p.folio));
       for (let i = 0; i < pages.length; i++) {
         const p = pages[i];
         for (const phase of ['checkout', 'create', 'place', 'save']) {
