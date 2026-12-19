@@ -74,7 +74,9 @@ if (typeof TextDecoder === 'undefined') {
 const { CONFIG } = require('./config.js');
 const auth = require('./auth.js');
 const api = require('./api.js');
-const id = require('./indesign.js');
+// Every call into InDesign is logged (call-trace.js): two crashes after
+// Place Classifieds named no call, and the log said nothing (2026-12-19).
+const id = require('./call-trace.js').traceCalls(require('./indesign.js'));
 const colorPlacement = require('./color-placement.js');
 const adPiece = require('./ad-piece.js');
 const spreadPairs = require('./spread-pairs.js');
