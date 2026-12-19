@@ -52,6 +52,7 @@ function fakeStory(text, capacity) {
   const story = {
     contents: text,
     styled: [],
+    unhyphenated: [],   // paragraphs told not to hyphenate
     get overflows() { return story.contents.length > capacity; },
     recompose() {},
     characters: {
@@ -70,7 +71,11 @@ function fakeStory(text, capacity) {
       const parts = story.contents.split('\r');
       return {
         length: parts.length,
-        item: (i) => ({ contents: parts[i], applyParagraphStyle: (st) => story.styled.push([i, st.name]) }),
+        item: (i) => ({
+          contents: parts[i],
+          applyParagraphStyle: (st) => story.styled.push([i, st.name]),
+          set hyphenation(on) { if (!on) story.unhyphenated.push(i); },
+        }),
       };
     },
   };
@@ -217,6 +222,7 @@ test('Drop Jump prints the folios: "(Continued from Page A3)" and "See JUMPTEST,
   assert.equal(continued, '(Continued from Page A3)');
   assert.equal(blank, '');
   assert.equal(words(rest.join('\r')), words(c.overflowText));
+  assert.deepEqual(destStory.unhyphenated, [0, 1], 'the header breaks only between words');
 });
 
 // ── Build's automatic jump ────────────────────────────────────────────
@@ -283,6 +289,9 @@ test('Build heads each continuation with its slug, as Drop Jump does', () => {
   assert.equal(frames[0].head.parentStory.contents, 'DATA CENTER\r(Continued from Page A3)');
   assert.equal(frames[1].head.parentStory.contents, 'OCTOBER REVENUE\r(Continued from Page A3)');
   assert.deepEqual(frames[0].head.parentStory.styled, [[0, 'JC1 Continued Keyword'], [1, 'JC2 Continued']]);
+  // In a one-column header frame the keyword style hyphenated "DATA CEN- / TER".
+  assert.deepEqual(frames[0].head.parentStory.unhyphenated, [0, 1], 'the header breaks only between words');
+  assert.deepEqual(frames[0].body.parentStory.unhyphenated, [], 'the continuation is copy, and hyphenates as copy does');
   assert.equal(frames[0].head.textFramePreferences.autoSizingType, 'HEIGHT_ONLY', 'grown to show both lines');
   assert.equal(frames[0].body.parentStory.contents, DATA);
   assert.deepEqual(summary, [], 'nothing to warn about when both show');
@@ -297,6 +306,7 @@ test('with no jumpheadline frame, the header goes at the top of the well', () =>
   assert.equal(continued, '(Continued from Page A3)');
   assert.equal(blank, '');
   assert.equal(rest.join('\r'), DATA);
+  assert.deepEqual(frames[0].body.parentStory.unhyphenated, [0, 1], 'the header lines only');
 });
 
 test('the build summary says when a continuation is hidden, overset or not placed', () => {

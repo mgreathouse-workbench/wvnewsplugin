@@ -71,6 +71,7 @@ function world(t, opts = {}) {
       if (hooks.heartbeat) hooks.heartbeat(folio);
       return { page: { folio, lock: { email: 'me', expiresAt: later() } } };
     },
+    async updateEditionStatus(editionId, status) { calls.push(`status ${status}`); },
     async checkinPage({ folio, bytes, note }) {
       calls.push(`checkin ${folio}`);
       if (hooks.checkin) hooks.checkin(folio, { bytes, note });
@@ -729,6 +730,59 @@ test('Rebuild on one page builds only it, from the whole edition, so Build still
   const { pages } = world(t, { hooks: { build } });
   const r = await pages.rebuild('A3');
   assert.deepEqual(seen, { folios: FOLIOS_EXT, opts: { only: ['A3'] } });
-  assert.equal(r.text, 'Rebuilt A3 as v5.');
-  assert.match(r.details, /JUMP NOT UPDATED/);
+  assert.equal(r.kind, 'warning');
+  assert.equal(r.text, 'Rebuilt A3 as v5. 1 warning: see Details.');
+  assert.deepEqual(r.details.split('\n'), ['! A3: JUMP NOT UPDATED — the rest of "DATA CENTER" …', '', '✓ A3 v5']);
+});
+
+// ── The build summary ──────────────────────────────────────────────────
+//
+// A green "Built 24 pages and checked them in" hid both overset continuations
+// and two cut-off headlines under Details, which a docked panel shows two
+// lines at a time (staging, 2026-12-18).
+
+const built = (folio, version, diag = []) => ({ folio, saved: true, placed: true, version, diag });
+const HEAD = 'HEADLINE CUT OFF — "Data center restrictions win…" shows 53 of 81 characters in its frame on A3. Shorten it, or make the headline frame bigger.';
+const OVER = 'JUMP OVERSET — 335 of 4,273 characters of "DATA CENTER" from A3 do not fit jumpstory1 on A4. Make the well deeper, or cut the story.';
+const GUESS = 'MASTER GUESSED — A1 got "A-Master" by its letter: this template has no "A-Front Page".';
+
+test('Build counts its warnings in the first line, names their pages, and lists them first', async (t) => {
+  const build = () => ({ built: 4, failed: 0, results: [
+    built('A1', 4, [GUESS]), built('A2', 5), built('A3', 6, [HEAD, 'master: A-Master']), built('A4', 6, [OVER]),
+  ] });
+  const { pages, calls } = world(t, { hooks: { build } });
+  const r = await pages.build();
+  assert.equal(r.kind, 'warning', 'an orange dot, not a green one');
+  assert.equal(r.text, 'Built 4 pages and checked them in. 2 warnings, on A3 and A4: see Details.');
+  assert.deepEqual(r.details.split('\n'), [
+    `! A3: ${HEAD}`,
+    `! A4: ${OVER}`,
+    '',
+    '✓ A1 v4', `   ${GUESS}`,
+    '✓ A2 v5',
+    '✓ A3 v6', '   master: A-Master',
+    '✓ A4 v6',
+  ]);
+  assert.ok(calls.includes('status built'));
+});
+
+test('a build with nothing that will not print says so in green, record and all', async (t) => {
+  const build = () => ({ built: 2, failed: 0, results: [built('A1', 4, [GUESS]), built('A2', 5)] });
+  const { pages } = world(t, { hooks: { build } });
+  const r = await pages.build();
+  assert.equal(r.kind, 'success');
+  assert.equal(r.text, 'Built 2 pages and checked them in.');
+  assert.deepEqual(r.details.split('\n'), ['✓ A1 v4', `   ${GUESS}`, '✓ A2 v5']);
+});
+
+test('a build with failures still leads with the warnings', async (t) => {
+  const build = () => ({ built: 1, failed: 1, results: [
+    built('A3', 6, [HEAD]), { folio: 'A4', saved: false, error: 'locked by Brian', diag: [] },
+  ] });
+  const { pages } = world(t, { hooks: { build } });
+  await assert.rejects(pages.build(), (err) => {
+    assert.equal(err.message, '1 of 2 pages did not build. 1 warning, on A3: see Details.');
+    assert.deepEqual(err.details.split('\n'), [`! A3: ${HEAD}`, '', '✓ A3 v6', '✗ A4 — locked by Brian']);
+    return true;
+  });
 });

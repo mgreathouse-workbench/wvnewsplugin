@@ -32,6 +32,10 @@ const PHASE = {
   place: 'placing content',
   save: 'checking in',
 };
+// Build's Details lines that say something on the page will not print as
+// meant: text cut off or hidden, a jump with one end missing, ads off the
+// grid. Not MASTER GUESSED or NO SNIPPET ASSIGNED, which are the record.
+const PRINT_WARNING = /^(JUMP [A-Z ]+|HEADLINE CUT OFF|SNIPPET FAILED TO LAND|NO AD WELLS BUILT) — /;
 const HEARTBEAT_MS = 5 * 60 * 1000;   // server lock TTL is 90 minutes
 const SWEEP_MS = 10 * 1000;
 
@@ -803,6 +807,33 @@ function createPages(ctx) {
     return bits.join(' · ');
   }
 
+  // Warnings lead a build's summary. A green "Built 24 pages" with the warnings
+  // under Details hid both overset continuations and two cut-off headlines:
+  // docked, the panel shows Details two lines at a time (staging, 2026-12-18).
+  // So the first line counts them and names their pages, and Details opens
+  // with them, each with its page; the page-by-page record follows.
+  //
+  // pageNotes: a page's other Details lines, indented under it. Its warnings
+  // go to `warnings`.
+  function pageNotes(r, warnings) {
+    const notes = [];
+    for (const d of r.diag || []) {
+      if (PRINT_WARNING.test(d)) warnings.push({ folio: r.folio, line: `! ${r.folio}: ${d}` });
+      else notes.push(`   ${d}`);
+    }
+    return notes;
+  }
+  function withWarnings(warnings, lines) {
+    return warnings.length ? [...warnings.map((w) => w.line), '', ...lines] : lines;
+  }
+  // " 4 warnings, on A3 and A11: see Details." Pages named only when the run
+  // built more than one.
+  function warningsSaid(warnings, named = true) {
+    if (!warnings.length) return '';
+    const folios = [...new Set(warnings.map((w) => w.folio))];
+    return ` ${fmt.plural(warnings.length, 'warning')}${named ? `, on ${listOf(folios)}` : ''}: see Details.`;
+  }
+
   // A build checks the page out, writes it and checks it in by itself. A copy
   // the operator still had open is now superseded — saving it would put the
   // old layout back — so close it and forget its check-out record.
@@ -853,9 +884,14 @@ function createPages(ctx) {
       const liners = r.saved ? await recordBuiltLiners(ed, r) : '';
       setPageFile(folio, r.page || null);
       await refreshFiles();
-      const details = [resultLine(r), ...(r.diag || []).map((d) => `   ${d}`), ...(note ? [note] : []), ...(liners ? [`   ! ${liners}`] : [])];
+      const warnings = [];
+      const details = withWarnings(warnings, [resultLine(r), ...pageNotes(r, warnings), ...(note ? [note] : []), ...(liners ? [`   ! ${liners}`] : [])]);
       if (!r.saved) throw fail(`${folio} did not build: ${r.error || 'unknown error'}`, details);
-      return { text: `Rebuilt ${folio}${r.version ? ` as v${r.version}` : ''}.`, details: details.join('\n') };
+      return {
+        kind: warnings.length ? 'warning' : 'success',
+        text: `Rebuilt ${folio}${r.version ? ` as v${r.version}` : ''}.${warningsSaid(warnings, false)}`,
+        details: details.join('\n'),
+      };
     });
   }
 
@@ -885,9 +921,10 @@ function createPages(ctx) {
       const result = await id.buildEditionPages(ed, store.state.snippetsById,
         (p) => progress(`${p.index + 1} of ${p.total} · ${p.folio} · ${PHASE[p.phase] || p.phase}`));
       const lines = [];
+      const warnings = [];
       for (const r of result.results || []) {
         lines.push(resultLine(r));
-        for (const d of r.diag || []) lines.push(`   ${d}`);
+        lines.push(...pageNotes(r, warnings));
         if (r.saved) {
           const note = retireSuperseded(ed.id, r.folio);
           if (note) lines.push(`   ! ${note}`);
@@ -906,9 +943,13 @@ function createPages(ctx) {
       await refreshFiles();
       const n = (result.results || []).length;
       if (result.failed) {
-        throw fail(`${result.failed} of ${n} pages did not build.`, lines);
+        throw fail(`${result.failed} of ${n} pages did not build.${warningsSaid(warnings)}`, withWarnings(warnings, lines));
       }
-      return { text: `Built ${fmt.plural(n, 'page')} and checked them in.`, details: lines.join('\n') };
+      return {
+        kind: warnings.length ? 'warning' : 'success',
+        text: `Built ${fmt.plural(n, 'page')} and checked them in.${warningsSaid(warnings)}`,
+        details: withWarnings(warnings, lines).join('\n'),
+      };
     });
   }
 

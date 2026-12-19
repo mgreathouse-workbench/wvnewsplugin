@@ -2024,6 +2024,18 @@ function fitJumpLine(story, fullText, bodyEnd, maxSteps = 80) {
 
 // The slug as both ends of a jump print it: "See DATA CENTER, A11" on the
 // source page and "DATA CENTER" over the continuation on the jump page.
+// A jump header (the slug, then "(Continued from Page A3)") is a label, not
+// copy: it breaks only between words. In the jump page's one-column header
+// frame the keyword style hyphenated "DATA CENTER" as "DATA CEN- / TER"
+// (staging, 2026-12-18). `text` is a story or a run of one; its first two
+// paragraphs are the header.
+function keepHeaderWhole(text) {
+  try {
+    const paras = text.paragraphs;
+    for (let i = 0; i < 2 && i < paras.length; i++) paras.item(i).hyphenation = false;
+  } catch { /* hyphenated, but printed */ }
+}
+
 function jumpSlug(slug) {
   return String(slug || 'CONTINUED').trim().toUpperCase().replace(/[^A-Z0-9 -]/g, '') || 'CONTINUED';
 }
@@ -2381,6 +2393,7 @@ async function completeJumpToFrame(pending, styleMap) {
           } catch (e) {
             console.warn('[wvnews-print] dest body styling failed:', e);
           }
+          keepHeaderWhole(dStory);
 
           // Patch the [DESTPAGE] placeholder in the source doc's
           // turnline. We look for the exact "See SLUG, [DESTPAGE]"
@@ -2537,6 +2550,7 @@ async function threadAndJump(slug, styleMap) {
                 destFirstRun.paragraphs.item(1).applyParagraphStyle(ctStyle, true);
               }
             } catch { /* best-effort */ }
+            keepHeaderWhole(destFirstRun);
           }
 
           resolve({
@@ -4405,12 +4419,14 @@ function fillJumpLanding(doc, page, spread, jumpQueue, styleMap, { diag = null, 
         const bodyStyle = own || sp.body || 'BCJ Body Copy Justified';
         setFrameText(bodyBox, `${header.join('\r')}\r\r${item.text}`);
         styleParas(bodyBox.parentStory, [kwStyle, ctStyle, bodyStyle, ...String(item.text).split('\r').map(() => bodyStyle)]);
+        keepHeaderWhole(bodyBox.parentStory);
       }
     } catch {}
     if (headBox) {
       try {
         setFrameText(headBox, header.join('\r'));
         styleParas(headBox.parentStory, [kwStyle, ctStyle]);
+        keepHeaderWhole(headBox.parentStory);
         // One line deep in the snippet; the slug makes it two. Grown
         // downward, its text wrap moves the continuation down with it.
         const id = host();

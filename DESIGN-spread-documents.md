@@ -636,10 +636,31 @@ edition (step 4):
        words with no word of it (both on A3). The summary now says HEADLINE CUT OFF.
      - Not fixed, minor: a story with no frame to land in (B1's sports snippet) still counts
        as placed in the log.
-   - **Not yet seen in InDesign:** the warnings and the slug header above, from a build
-     with the fixes; and a lapsed lock taken back (A11 was left checked out with InDesign
-     quit at 13:47 for that). Both are covered by tests.
-   - Tests: 250 pass.
+   - **Seen in InDesign, the same afternoon:**
+     - A lapsed lock taken back. A11 was left checked out and InDesign quit at 13:47; it was
+       started again at 15:23, 95 minutes later. The log said "resuming for 1 held page" and
+       "A11: lock had run out, taken back". The panel came back on EXT Dec 18 by itself and
+       said "What you had checked out when InDesign closed is still yours: A11". Check In
+       sent it as v5 "from the file you saved".
+     - Rebuild All Pages with the fixes: 24 pages checked in. A11's continuations were headed
+       "DATA CENTER / (Continued from Page A3)" and "OCTOBER REVENUE / (Continued from Page
+       A3)" in JC1 and JC2, in `jumpheadline1` and `jumpheadline2`. The build summary said
+       JUMP OVERSET for both (335 of 4,273 and 1,285 of 3,660 characters; the headers now
+       take some of the well) and HEADLINE CUT OFF for both A3 headlines (53 of 81, 68 of
+       88). An inspected copy of each page gave the same counts.
+     - Two things that rebuild showed, since fixed:
+       - In the one-column header frame, "DATA CENTER" hyphenated as "DATA CEN- / TER". A jump
+         header's two paragraphs are now never hyphenated.
+       - The summary's first line read only "Built 24 pages and checked them in", in green.
+         The warnings were under Details, two lines at a time in a docked panel. The first
+         line now counts the warnings and names their pages, and Details lists them first.
+     - Both fixes seen in a second Rebuild All Pages (16:35):
+       - 24 pages checked in, with the same four warnings in the log.
+       - The panel's summary, orange: "Built 24 pages and checked them in. 4 warnings, on A3
+         and A11: see Details."
+       - A11's headers break between words: "DATA / CENTER" and "OCTOBER / REVENUE", with
+         hyphenation off in both paragraphs.
+   - Tests: 253 pass.
 8. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
    and auto check-in for spreads (decision 8).
 
