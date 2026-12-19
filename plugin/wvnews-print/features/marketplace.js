@@ -50,13 +50,18 @@ function createMarketplace(ctx) {
       const headers = (kind === 'classifieds' || kind === 'legals') ? await sectionHeaderUrls() : null;
       const r = await id.placeMarketplaceBlock(kind, items, null, headers);
       // In a spread or a whole-edition document, classifieds fill the
-      // selected frame's story, which can run across pages (§10.1). On a
-      // single page they go in a new block the plugin draws, so the message
-      // names the page and the block, never a selected frame.
+      // selected frame's story, which can run across pages (§10.1). In a
+      // whole edition with nothing selected they fill the classified boxes,
+      // some drawn by the plugin (r.boxes). On a single page they go in a
+      // new block the plugin draws, so the message names the page and the
+      // block, never a selected frame.
       const folios = r.chain ? (r.folios || []) : null;
-      const where = folios
-        ? `into the selected story${folios.length > 1 ? `, ${folios[0]} to ${folios[folios.length - 1]}` : ` on ${folios[0] || 'this page'}`}`
-        : `on ${r.folio || activeFolio() || 'this page'}${newBlock(r.columns)}`;
+      const pages = folios && (folios.length > 1 ? `${folios[0]} to ${folios[folios.length - 1]}` : (folios[0] || 'this page'));
+      const where = !folios
+        ? `on ${r.folio || activeFolio() || 'this page'}${newBlock(r.columns)}`
+        : r.boxes
+          ? `in the classified boxes, ${pages}${r.boxes.drawn ? `, ${fmt.plural(r.boxes.drawn, 'new box', 'new boxes')} below the folio` : ''}`
+          : `into the selected story${folios.length > 1 ? `, ${pages}` : ` on ${pages}`}`;
       const text = `Placed ${r.placed} ${LABEL[kind] || kind} ${where}.`;
       const short = shortfall(r);
       if (kind !== 'classifieds') return short ? { kind: 'warning', text: `${text} ${short}` } : text;

@@ -611,11 +611,52 @@ function isSetInFrame(text) {
   try { return text.parentTextFrames.length > 0; } catch (e) { return false; }
 }
 
+// The width of one column of `frame`, in points: the frame less its left
+// and right insets, shared among its columns and the gutters between them.
+// The caller has set the document's units to points. null when it cannot be
+// read.
+//
+// Banners and photos are sized to the column they land in. They were sized
+// to a broadsheet column (1.6458 in) wherever they went, so in YBB, whose
+// columns are 1.8875 in, every banner came out short of its column
+// (2026-12-19).
+function frameColumnWidthPt(frame) {
+  try {
+    const b = frame.geometricBounds; // [top, left, bottom, right]
+    const tfp = frame.textFramePreferences;
+    const n = Math.max(1, Math.round(Number(tfp.textColumnCount) || 1));
+    const gutter = Number(tfp.textColumnGutter) || 0;
+    const inset = tfp.insetSpacing; // [top, left, bottom, right], or one number for all four
+    const left = Array.isArray(inset) ? Number(inset[1]) || 0 : Number(inset) || 0;
+    const right = Array.isArray(inset) ? Number(inset[3]) || 0 : Number(inset) || 0;
+    const w = ((b[3] - b[1]) - left - right - gutter * (n - 1)) / n;
+    return Number.isFinite(w) && w > 0 ? w : null;
+  } catch (e) { return null; }
+}
+
+// The width, in points, of the column `text` is set in, or null (see
+// frameColumnWidthPt).
+function columnWidthPtAt(text) {
+  try {
+    const frames = text.parentTextFrames;
+    return frames && frames[0] ? frameColumnWidthPt(frames[0]) : null;
+  } catch (e) { return null; }
+}
+
+// An inline banner or photo is a hair NARROWER than its column: an inline
+// object as wide as the line oversets it. `fallbackPt` is for a column whose
+// width cannot be read.
+function inlineWidthPt(ip, fallbackPt) {
+  const col = columnWidthPtAt(ip);
+  return col ? col - 1 : fallbackPt;
+}
+
 // Returns whether the banner was placed. A paragraph in overset text keeps
 // its header style, so Update Section Headers places the banner once it fits.
+// The banner is sized to the paragraph's column; `widthPt` is used only when
+// that cannot be read.
 function _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt) {
   if (!para || !para.isValid || !tempPath) return false;
-  const hPt = widthPt * HEADER_ASPECT;
   const vp = doc.viewPreferences;
   const sH = vp.horizontalMeasurementUnits, sV = vp.verticalMeasurementUnits;
   vp.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
@@ -624,7 +665,9 @@ function _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt) {
     try { const st = ensureHeaderStyle(id, doc, slug); if (st) para.appliedParagraphStyle = st; } catch (e) {}
     const ip = para.insertionPoints.item(0);
     if (!isSetInFrame(ip)) return false;
-    const rect = ip.rectangles.add({ geometricBounds: [0, 0, hPt, widthPt] });
+    const wPt = inlineWidthPt(ip, widthPt);
+    const hPt = wPt * HEADER_ASPECT;
+    const rect = ip.rectangles.add({ geometricBounds: [0, 0, hPt, wPt] });
     try { rect.label = 'wvnhdr-start:' + slug; } catch (e) {}
     try { rect.strokeWeight = 0; } catch (e) {}
     try { rect.strokeColor = doc.swatches.itemByName('None'); } catch (e) {}
@@ -684,6 +727,8 @@ function _syncColumnHeaders(id, doc, frame, headerUrls) {
   try { cols = story.textContainers; } catch (e) { return { placed: 0 }; }
   if (!cols || !cols.length) return { placed: 0 };
 
+  // For a column whose width cannot be read; each banner is sized to its
+  // own column (frameColumnWidthPt).
   const widthPt = CONTENT_BLOCK.widthIn * 72 - 1;
 
   // Header paragraphs are marked with a 'wvnhdr-<slug>' paragraph style, which
@@ -766,11 +811,17 @@ function _syncColumnHeaders(id, doc, frame, headerUrls) {
       const tempPath = _sectionHeaderCache[active.slug];
       if (!tempPath) continue;
       try {
+        // One column wide, over the frame's first column. A frame with
+        // columns inside it (YBB) gets one banner, over its first column,
+        // not one as wide as the frame.
         const b = col.geometricBounds; // [top, left, bottom, right]
-        const wPt = b[3] - b[1];
+        let insetLeft = 0;
+        try { const s = col.textFramePreferences.insetSpacing; insetLeft = Number(Array.isArray(s) ? s[1] : s) || 0; } catch (e) {}
+        const wPt = frameColumnWidthPt(col) || (b[3] - b[1]);
         const hPt = wPt * HEADER_ASPECT;
+        const x = b[1] + insetLeft;
         const rect = col.parentPage
-          ? col.parentPage.rectangles.add({ geometricBounds: [b[0], b[1], b[0] + hPt, b[3]] })
+          ? col.parentPage.rectangles.add({ geometricBounds: [b[0], x, b[0] + hPt, x + wPt] })
           : null;
         if (!rect) continue;
         rect.label = 'wvnhdr-col:' + active.slug;
@@ -934,13 +985,14 @@ function placeLinerPhoto(id, doc, frame, anchor, tempPath) {
     // classified headers (placing at native size + resizing oversets narrow
     // columns). A hair under the column width so it fits the line. Force
     // POINTS: geometricBounds read in the doc's ruler units (inches → giant).
-    const wPt = CONTENT_BLOCK.widthIn * 72 - 1;
-    const hPt = wPt * LINER_PHOTO_ASPECT;
+    // Sized to the paragraph's column, as the banners are.
     const vp = doc.viewPreferences;
     const sH = vp.horizontalMeasurementUnits, sV = vp.verticalMeasurementUnits;
     vp.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
     vp.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
     try {
+      const wPt = inlineWidthPt(ip, CONTENT_BLOCK.widthIn * 72 - 1);
+      const hPt = wPt * LINER_PHOTO_ASPECT;
       const rect = ip.rectangles.add({ geometricBounds: [0, 0, hPt, wPt] });
       try { rect.strokeWeight = 0; } catch (e) {}
       try { rect.strokeColor = doc.swatches.itemByName('None'); } catch (e) {}
@@ -1218,7 +1270,9 @@ function selectedLinerChain(pc) {
     try { it = (it.parentTextFrames && it.parentTextFrames[0]) || null; } catch { it = null; }
   }
   if (!it || classOf(it) !== 'TextFrame') {
-    throw new Error('Select the text frame the classifieds start in. In a spread or a whole-edition document they flow into that frame and every frame threaded after it.');
+    throw new Error(isWholeRun(pc.run)
+      ? 'Select the text frame the classifieds start in, or select nothing to have them put in the classified boxes. They flow into that frame and every frame threaded after it.'
+      : 'Select the text frame the classifieds start in. In a spread or a whole-edition document they flow into that frame and every frame threaded after it.');
   }
   const story = it.parentStory;
   const frames = asList(story.textContainers);
@@ -1240,9 +1294,7 @@ function selectedLinerChain(pc) {
     else folios.push(folio);
     try { if (Number(f.textFramePreferences.textColumnCount) > 1) oneColumn = false; } catch { /* one */ }
   }
-  // A record without a kind (none has been written that way) goes by size,
-  // as the panel's spreadOf() does.
-  const whole = pc.run && (pc.run.kind ? pc.run.kind === 'edition' : pc.run.folios.length > 2);
+  const whole = isWholeRun(pc.run);
   if (!whole && folios.length > 1) {
     throw new Error(`The selected story runs from ${folios[0]} to ${folios[folios.length - 1]}. In a spread a story cannot cross the gutter and still be checked in: thread the classifieds within one page.`);
   }
@@ -1250,6 +1302,159 @@ function selectedLinerChain(pc) {
     throw new Error(`The selected story has two frames on ${doubled.join(', ')}. For now the liners take one frame per page, with columns inside it: join them into one frame, then place again.`);
   }
   return { story, frames, folios, oneColumn };
+}
+
+// Whether a run document holds a whole edition (YBB), not a facing pair. A
+// record without a kind (none has been written that way) goes by size, as
+// the panel's spreadOf() does.
+function isWholeRun(run) {
+  return !!run && (run.kind ? run.kind === 'edition' : run.folios.length > 2);
+}
+
+// The liners' chain for Place Classifieds: the selected frame's story, or in
+// a whole edition with nothing selected, the liner boxes (runLinerChain).
+function linerChainFor(id, pc) {
+  if (!pc.item && isWholeRun(pc.run)) return runLinerChain(id, pc);
+  return selectedLinerChain(pc);
+}
+
+// YBB's folio runs along the top margin. The liner boxes the plugin draws
+// start this far below the margin, so the listings clear it (Michael,
+// 2026-12-19: "The text boxes need to be .35inch shorter to make room for
+// the folio", then "It needs to be .25 inches from the top, not .35").
+const LINER_FOLIO_CLEAR_IN = 0.25;
+
+// Where a liner box goes on `page`, in points: inside the margins, its top
+// LINER_FOLIO_CLEAR_IN below the top margin. With facing pages a margin's
+// "left" is its inside one, which on a left-hand page is on the right.
+function linerBoxBounds(id, page) {
+  const n = (v) => (typeof v === 'number' && isFinite(v) ? v : 0);
+  const b = page.bounds; // [top, left, bottom, right]
+  const mp = page.marginPreferences || {};
+  let leftM = n(mp.left), rightM = n(mp.right);
+  try {
+    if (id.PageSideOptions && page.side === id.PageSideOptions.LEFT_HAND) [leftM, rightM] = [rightM, leftM];
+  } catch { /* one-sided */ }
+  return [b[0] + n(mp.top) + LINER_FOLIO_CLEAR_IN * 72, b[1] + leftM, b[2] - n(mp.bottom), b[3] - rightM];
+}
+
+// A liner box on `page`, set on the page's own column grid and labelled as
+// the liner story. The caller has set the document's units to points.
+function drawLinerBox(id, page) {
+  const f = page.textFrames.add({ geometricBounds: linerBoxBounds(id, page) });
+  try { f.label = LINER_FRAME_LABEL; } catch { /* labelled below too */ }
+  try {
+    const mp = page.marginPreferences || {};
+    const tfp = f.textFramePreferences;
+    tfp.textColumnCount = Math.max(1, Math.round(Number(mp.columnCount) || 1));
+    tfp.textColumnGutter = Number(mp.columnGutter) || 9;
+  } catch (e) { console.warn('[wvnews-print] liner box columns not set:', e?.message || e); }
+  return f;
+}
+
+const sameItem = (a, b) => { try { return a.id === b.id; } catch { return false; } };
+
+// A text frame on `page` where a liner box would go, or null. It may be a
+// box the designer drew for the liners that has no label yet (one gets it
+// when classifieds are placed in it), which the plugin cannot tell from any
+// other frame: drawing would put a second box on top of it (Michael,
+// 2026-12-19). The liner boxes themselves and the ad wells' holding
+// captions (`order-…`) are not in the way: the listings flow around the
+// wells. The caller has set the document's units to points.
+function textFrameInTheWay(id, page) {
+  const box = linerBoxBounds(id, page);
+  for (const f of asList(page.textFrames)) {
+    let label = '';
+    try { label = String(f.label || ''); } catch { /* unlabelled */ }
+    if (label === LINER_FRAME_LABEL || label.indexOf('order-') === 0) continue;
+    let b = null;
+    try { b = f.geometricBounds; } catch { /* gone */ }
+    if (!b) continue;
+    if (b[0] < box[2] && b[2] > box[0] && b[1] < box[3] && b[3] > box[1]) return f;
+  }
+  return null;
+}
+
+// Place Classifieds in a whole edition (YBB) with nothing selected: the
+// liner boxes, threaded in page order, for the listings to fill.
+//   - The boxes already there (labelled classified-body, one a page) are
+//     emptied and threaded: a check-in cut their story at each page edge.
+//     The listings replace their text anyway.
+//   - A box is drawn on every page after the last of them, or from the page
+//     in view when there are none, so the listings have somewhere to go.
+//     dropEmptyDrawn takes off the ones they did not reach.
+//   - Nothing is drawn if a text frame is in the way on any of those pages
+//     (textFrameInTheWay): the placement stops and names them.
+// → { story, frames, folios, oneColumn: false, drawn }
+function runLinerChain(id, pc) {
+  const { doc } = pc;
+  const pages = asList(doc.pages);
+  const boxes = [];
+  for (const page of pages) {
+    const mine = asList(page.textFrames).filter((f) => {
+      try { return String(f.label || '') === LINER_FRAME_LABEL; } catch { return false; }
+    });
+    if (mine.length > 1) {
+      throw new Error(`${folioOn(doc, page, pc.run) || 'A page'} has ${mine.length} classified boxes. Join them into one, or select the box the classifieds start in.`);
+    }
+    if (mine.length) boxes.push(mine[0]);
+  }
+  const offsetOf = (page) => { try { return Number(page.documentOffset); } catch { return -1; } };
+  const from = boxes.length ? offsetOf(boxes[boxes.length - 1].parentPage) + 1 : offsetOf(pc.page);
+  const vp = doc.viewPreferences;
+  const sH = vp.horizontalMeasurementUnits, sV = vp.verticalMeasurementUnits;
+  vp.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
+  vp.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
+  const drawn = [];
+  try {
+    const blocked = [];
+    for (let i = Math.max(0, from); i < pages.length; i++) {
+      if (textFrameInTheWay(id, pages[i])) blocked.push(folioOn(doc, pages[i], pc.run) || String(pages[i].name || '?'));
+    }
+    if (blocked.length) {
+      const which = blocked.length === 1 ? `${blocked[0]} has a text frame` : `${blocked.slice(0, -1).join(', ')} and ${blocked[blocked.length - 1]} have text frames`;
+      throw new Error(`${which} where a classified box would go. If it is your classified box, select it and place again. If not, move it out of the way.`);
+    }
+    for (let i = Math.max(0, from); i < pages.length; i++) drawn.push(drawLinerBox(id, pages[i]));
+  } finally {
+    vp.horizontalMeasurementUnits = sH;
+    vp.verticalMeasurementUnits = sV;
+  }
+  const frames = [...boxes, ...drawn];
+  if (!frames.length) throw new Error('There is no page left to put the classifieds on.');
+  for (const f of boxes) { try { f.parentStory.contents = ''; } catch { /* empty already */ } }
+  for (let k = 1; k < frames.length; k++) {
+    let next = null;
+    try { next = frames[k - 1].nextTextFrame; } catch { /* none */ }
+    if (!next || !sameItem(next, frames[k])) frames[k - 1].nextTextFrame = frames[k];
+  }
+  const folios = frames.map((f) => folioOn(doc, f.parentPage, pc.run) || '?');
+  return { story: frames[0].parentStory, frames, folios, oneColumn: false, drawn };
+}
+
+// Take off the boxes runLinerChain drew that no text reached after the
+// listings ended: the empty boxes at the end of the chain, the last one
+// first, so each box taken off is the end of the thread. Removing a box from
+// the middle of a thread crashed InDesign 2025 a moment later (2026-12-19,
+// YBB), so an empty drawn box with text after it (a page of ads the listings
+// flowed past) stays where it is. Never the designer's own boxes, and never
+// the first. → the chain, updated.
+function dropEmptyDrawn(chain) {
+  if (!chain.drawn || !chain.drawn.length) return { ...chain, boxesDrawn: 0 };
+  const frames = chain.frames.slice();
+  const folios = chain.folios.slice();
+  let dropped = 0;
+  while (frames.length > 1) {
+    const f = frames[frames.length - 1];
+    let empty = false;
+    try { empty = chain.drawn.some((d) => sameItem(d, f)) && f.characters.length === 0; } catch { /* keep it */ }
+    if (!empty) break;
+    try { f.remove(); } catch { break; }
+    frames.pop();
+    folios.pop();
+    dropped++;
+  }
+  return { ...chain, frames, folios, boxesDrawn: chain.drawn.length - dropped };
 }
 
 // How many listings run past the story's last frame: the non-empty
@@ -1403,7 +1608,7 @@ function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null, p
   // In a spread or a whole-edition document, classifieds go into the
   // story of the selected text frame instead, which the designer has
   // threaded from page to page around the ads (§10.1).
-  const chain = (kind === 'classifieds' && pc.run) ? selectedLinerChain(pc) : null;
+  let chain = (kind === 'classifieds' && pc.run) ? linerChainFor(id, pc) : null;
   const frame = chain ? chain.frames[0] : createContentBlockFrame(id, doc, page, CONTENT_BLOCK.widthIn);
   if (kind === 'classifieds') {
     // A category gets a header graphic only if art is available for it:
@@ -1430,9 +1635,10 @@ function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null, p
     // then anchor each category's header graphic into its placeholder
     // and each paid photo above its listing (anchorInlines). A banner
     // anchored before threading sat in overset text past the first
-    // column and failed (2026-12-18). The banner PDFs are exactly one
-    // column wide, so size a hair NARROWER — an inline object equal to
-    // the line width oversets and spins fitOrThread into empty columns.
+    // column and failed (2026-12-18). Each is sized to the column it lands
+    // in (a broadsheet column here, 1.8875 in in YBB), a hair NARROWER: an
+    // inline object equal to the line width oversets and spins fitOrThread
+    // into empty columns. The width passed is for a column it cannot read.
     //
     // A designer's chain is not threaded: a banner or photo whose text
     // does not fit it is left out, and Update Section Headers places
@@ -1458,6 +1664,7 @@ function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null, p
     let overset = false;
     if (chain) {
       for (const f of chain.frames) { try { f.label = LINER_FRAME_LABEL; } catch (e) {} }
+      chain = dropEmptyDrawn(chain);
     } else {
       // The banners and photos made the text longer: thread on from the
       // last frame.
@@ -1476,7 +1683,7 @@ function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null, p
     return {
       placed: items.length, frame: frame.name || '', folio: pc.folio, overset,
       ...(chain
-        ? { chain: true, folios: chain.folios, leftOver: oversetListings(frame.parentStory) }
+        ? { chain: true, folios: chain.folios, leftOver: oversetListings(frame.parentStory), boxes: chain.drawn ? { drawn: chain.boxesDrawn || 0 } : null }
         : { columns: columnCountOf(frame) }),
     };
   }
@@ -3246,6 +3453,12 @@ function findLargestRectangle(items, classOf) {
   return best;
 }
 
+// The standoff text keeps from an ad, in points: 0.1667 in (1/6 in) on every
+// side, for every publication (Michael, 2026-12-19: "wrap around bounding
+// box on the ads should be 0.1667 in for every publication"). It was 0, so
+// listings ran right up to the ads' edges.
+const AD_WRAP_PT = 12;
+
 function applyTextWrap(frame, offsetPt = 6) {
   if (!frame) return;
   try {
@@ -4993,7 +5206,7 @@ async function placeAdSlotsForPage(doc, pageObj, planPage, contentByKey, diag) {
         try { rect.label = frameLabel; } catch (e) {}
         try { rect.strokeWeight = 0; } catch (e) {}
         // An ad is opaque paper: text must flow around it, not under it.
-        try { applyTextWrap(rect, 0); } catch (e) {}
+        try { applyTextWrap(rect, AD_WRAP_PT); } catch (e) {}
 
         const content = contentByKey[key] || null;
         if (content && content.fileUrl) {
@@ -5097,6 +5310,7 @@ async function placeAdSized(asset) {
             const rect = page.rectangles.add({ geometricBounds: [top, left, top + hPt, left + wPt] });
             try { rect.label = frameLabel; } catch (e) {}
             try { rect.strokeWeight = 0; } catch (e) {}
+            try { applyTextWrap(rect, AD_WRAP_PT); } catch (e) {}
             rect.place(tempPath);
             stampArtVersion(rect, asset.artVersion);
             try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
@@ -6313,7 +6527,7 @@ module.exports = {
   assembleSpread, splitSpread,
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
   uiBrightness, groupStoryBlock, frameToJumpFrom,
-  liveAreaOrigin, adSlotBounds,
+  liveAreaOrigin, adSlotBounds, placeAdSlotsForPage,
   placeClassifiedSection, setFeaturedBorder,
-  anchorInlines, captureOverflow, previousBreak, fillJumpLanding, jumpSlug, placeStoryAsset, planBuildRun, jumpRunNotes, // for their tests
+  anchorInlines, frameColumnWidthPt, runLinerChain, dropEmptyDrawn, linerBoxBounds, captureOverflow, previousBreak, fillJumpLanding, jumpSlug, placeStoryAsset, planBuildRun, jumpRunNotes, // for their tests
 };

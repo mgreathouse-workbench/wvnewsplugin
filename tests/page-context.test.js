@@ -340,7 +340,7 @@ function marketplaceWith(block, folio = 'A6') {
       fetchSectionHeaders: async () => ({ headers: [] }),
     },
     id: { activeDocFolio: () => folio, placeMarketplaceBlock: async () => block },
-    fmt: { plural: (n, w) => `${n} ${w}${n === 1 ? '' : 's'}` },
+    fmt: { plural: (n, w, many = `${w}s`) => `${n} ${n === 1 ? w : many}` },
     fail: (msg) => new Error(msg),
     adPiece,
   });
@@ -352,6 +352,13 @@ test('Liners placed across a run say which pages, and are recorded as printed wi
   const r = await m.placeLiners('classifieds');
   assert.equal(r, 'Placed 3 classifieds into the selected story, A2 to A4.');
   assert.equal(calls.printed[0].pageAssignment, '');
+});
+
+test('Liners placed in the classified boxes say so, and how many boxes the plugin drew', async () => {
+  const drew = await marketplaceWith({ placed: 249, chain: true, folios: ['A2', 'A3', 'A4', 'A5', 'A6'], leftOver: 0, boxes: { drawn: 2 } }).m.placeLiners('classifieds');
+  assert.equal(drew, 'Placed 249 classifieds in the classified boxes, A2 to A6, 2 new boxes below the folio.');
+  const none = await marketplaceWith({ placed: 249, chain: true, folios: ['A2', 'A5'], leftOver: 0, boxes: { drawn: 0 } }).m.placeLiners('classifieds');
+  assert.equal(none, 'Placed 249 classifieds in the classified boxes, A2 to A5.');
 });
 
 test('Liners placed in one page\'s frame are recorded under that page', async () => {
