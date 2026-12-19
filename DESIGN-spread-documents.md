@@ -6,7 +6,7 @@ On 2026-12-18 Michael narrowed which pairs a newspaper opens as a spread: only a
 **Date:** 2026-12-17
 **Owner:** Michael Greathouse
 **Repos touched:** `mgreathouse-workbench/wvnewsplugin` only. The server stays as it is (one optional addition in §9).
-**Target:** 0.4.1, **the Dec 26 launch build** (Michael, 2026-12-18: one plugin, with everything). It replaces 0.4.0, which shipped the same day without decision 18 and the step 7 fixes. Open Spread for newspapers is behind a Setup switch that is off by default.
+**Target:** 0.4.2, **the Dec 26 launch build** (Michael, 2026-12-18: one plugin, with everything). It replaces 0.4.1, which lacked the YBB fixes of 2026-12-19 (classified boxes below the folio, banners sized to the column, ads wrapped 0.1667 in) and the call log. 0.4.1 replaced 0.4.0, which shipped on 2026-12-18 without decision 18 and the step 7 fixes. Open Spread for newspapers is behind a Setup switch that is off by default.
 
 ---
 
