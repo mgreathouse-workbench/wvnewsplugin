@@ -702,6 +702,18 @@ document, instead of a frame per page filled in advance.
    - the listings fill the chain's story, with their banners, photos and paid add-ons;
    - every frame is labelled `classified-body`, which marks the story for the cut.
 
+   With nothing selected (2026-12-19), Place Classifieds draws the chain itself:
+   - it threads the `classified-body` boxes already on the pages, in page order;
+   - it draws one more on each page after the last of them, inside the margins, its top
+     0.25 in below the top margin so the listings clear the folio;
+   - it refuses a page with two classified boxes, or with a text frame where a box would go;
+   - it takes off the empty boxes it drew at the end of the chain, the last one first.
+     Taking a box out of the middle of a thread crashed InDesign a moment later, so an
+     empty drawn box with listings after it stays.
+
+   Banners and photos are sized to the column they land in (1.8875 in on YBB), not the
+   broadsheet column.
+
    The placement refuses what check-in would refuse:
    - a frame labelled for something else;
    - a frame off the pages;

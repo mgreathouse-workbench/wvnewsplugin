@@ -32,19 +32,19 @@ const id = require('../plugin/wvnews-print/indesign.js');
 
 // A story whose paragraphs are set in a frame or overset, as `setAt` says.
 // Anchoring in overset text throws, as InDesign does.
-function story(count, setAt) {
+function story(count, setAt, frameProps = {}) {
   const anchored = [];
   const attempts = [];
-  const frame = {};
+  const frame = { ...frameProps };
   const paragraphs = Array.from({ length: count }, (_, i) => {
     const para = { isValid: true, appliedParagraphStyle: null, leading: 0, spaceBefore: 0, spaceAfter: 0 };
     const ip = {
       get parentTextFrames() { return setAt(i) ? [frame] : []; },
       rectangles: {
-        add() {
+        add({ geometricBounds } = {}) {
           attempts.push(i);
           if (!setAt(i)) throw new Error('Invalid object for this request.');
-          const rect = { place(file) { anchored.push({ para: i, file }); }, fit() {} };
+          const rect = { place(file) { anchored.push({ para: i, file, bounds: geometricBounds }); }, fit() {} };
           return rect;
         },
       },
@@ -102,4 +102,54 @@ test('a banner or photo that did not download is skipped', () => {
 
   assert.equal(missed, 2);
   assert.deepEqual(anchored, []);
+});
+
+// Banners and photos are sized to the column they land in (2026-12-19). They
+// were sized to a broadsheet column (1.6458 in) everywhere, so in YBB, whose
+// columns are 1.8875 in, every banner fell short of its column.
+//
+// YBB's liner frame: three 1.8875 in columns on 0.125 in gutters, in points.
+const YBB_FRAME = {
+  geometricBounds: [36, 36, 756, 36 + 3 * 135.9 + 2 * 9],
+  textFramePreferences: { textColumnCount: 3, textColumnGutter: 9, insetSpacing: [0, 0, 0, 0] },
+};
+const near = (a, b) => Math.abs(a - b) < 0.001;
+const widthOf = (bounds) => bounds[3] - bounds[1];
+
+test('a frame\'s column width: less its insets, shared among its columns and gutters', () => {
+  assert.ok(near(id.frameColumnWidthPt(YBB_FRAME), 135.9), 'YBB: 1.8875 in');
+  assert.ok(near(id.frameColumnWidthPt({
+    geometricBounds: [0, 0, 720, 118.5], textFramePreferences: { textColumnCount: 1, textColumnGutter: 9, insetSpacing: 0 },
+  }), 118.5), 'a broadsheet column: 1.6458 in');
+  assert.ok(near(id.frameColumnWidthPt({
+    geometricBounds: [0, 0, 720, 290], textFramePreferences: { textColumnCount: 2, textColumnGutter: 10, insetSpacing: [0, 5, 0, 5] },
+  }), 135), 'insets as [top, left, bottom, right]');
+  assert.ok(near(id.frameColumnWidthPt({
+    geometricBounds: [0, 0, 720, 128], textFramePreferences: { textColumnCount: 1, textColumnGutter: 9, insetSpacing: 5 },
+  }), 118), 'one inset for all four sides');
+  assert.equal(id.frameColumnWidthPt({}), null, 'nothing to read');
+  assert.equal(id.frameColumnWidthPt({
+    geometricBounds: [0, 0, 720, 10], textFramePreferences: { textColumnCount: 3, textColumnGutter: 9, insetSpacing: 0 },
+  }), null, 'no room for a column');
+});
+
+test('in YBB, banners and photos fill a 1.8875 in column, less a hair, in proportion', () => {
+  const { frame, doc, anchored } = story(8, () => true, YBB_FRAME);
+  const missed = id.anchorInlines(fake, doc, frame, {
+    banners: [{ paraIdx: 0, slug: 'help-wanted' }],
+    photos: [{ paraIdx: 6, url: 'https://cdn.example/kittens.jpg' }],
+  }, files, 117.5);
+
+  assert.equal(missed, 0);
+  const [photo, banner] = anchored;
+  assert.ok(near(widthOf(banner.bounds), 134.9), `banner ${widthOf(banner.bounds)} pt wide`);
+  assert.ok(near(widthOf(photo.bounds), 134.9), `photo ${widthOf(photo.bounds)} pt wide`);
+  // The banner PDFs are 118.497 x 23.3998 pt: at 135.9 pt wide, 0.3727 in deep.
+  assert.ok(near(banner.bounds[2] / widthOf(banner.bounds), 23.3998 / 118.497), 'the PDF\'s proportions');
+});
+
+test('a column whose width cannot be read gets the width passed, as before', () => {
+  const { frame, doc, anchored } = story(8, () => true);
+  id.anchorInlines(fake, doc, frame, { banners: [{ paraIdx: 0, slug: 'help-wanted' }] }, files, 117.5);
+  assert.equal(widthOf(anchored[0].bounds), 117.5);
 });
