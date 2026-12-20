@@ -6,7 +6,8 @@
 // Now Place Classifieds in a whole edition with nothing selected threads the
 // boxes there, draws the rest 0.25 in below the top margin (it was 0.35 at
 // first: "It needs to be .25 inches from the top, not .35"), and takes off
-// the empty drawn ones at the end.
+// the empty drawn ones at the end. It starts on the page in view, and leaves
+// the pages before it alone (2026-12-20).
 //
 //   npm test
 
@@ -19,6 +20,7 @@ const fake = {
   app: null,
   MeasurementUnits: { POINTS: 'POINTS', INCHES: 'INCHES' },
   PageSideOptions: { LEFT_HAND: 'LEFT_HAND', RIGHT_HAND: 'RIGHT_HAND', SINGLE_SIDED: 'SINGLE_SIDED' },
+  NothingEnum: { NOTHING: 'NOTHING' },
 };
 const PLUGIN = path.join(__dirname, '..', 'plugin', 'wvnews-print');
 const realLoad = Module._load;
@@ -35,19 +37,50 @@ const id = require('../plugin/wvnews-print/indesign.js');
 // top and bottom and 0.25 in at the sides, five columns on 9 pt gutters.
 const MARGINS = { top: 27, bottom: 27, left: 18, right: 18, columnCount: 5, columnGutter: 9 };
 
+// A story: its text, and its characters by index, as InDesign numbers them.
+function story(text = '') {
+  const s = {
+    contents: text,
+    characters: {
+      get length() { return s.contents.length; },
+      itemByRange: (a, b) => ({ remove() { s.contents = s.contents.slice(0, a) + s.contents.slice(b + 1); } }),
+    },
+  };
+  return s;
+}
+
+// A text frame showing `shown` characters of its story, from index `from`.
+// Threading one frame to another gives the second, and the frames after it,
+// the first's story; cutting the thread gives them a new, empty one.
 let nextId = 1;
-function frame(page, { label = 'classified-body', text = '', shown = text.length } = {}) {
+function frame(page, { label = 'classified-body', text = '', shown = text.length, from = 0 } = {}) {
   const f = {
     id: nextId++,
     label,
     parentPage: page,
     geometricBounds: null,
     textFramePreferences: {},
-    parentStory: { contents: text },
-    characters: { length: shown },
+    parentStory: story(text),
+    characters: { length: shown, item: (k) => ({ index: from + k }) },
     _next: null,
+    _prev: null,
     get nextTextFrame() { return f._next; },
-    set nextTextFrame(to) { f._next = to; to.parentStory = f.parentStory; },
+    set nextTextFrame(to) {
+      const old = f._next;
+      if (to === fake.NothingEnum.NOTHING) {
+        f._next = null;
+        if (old) {
+          old._prev = null;
+          const s = story('');
+          for (let x = old; x; x = x._next) x.parentStory = s;
+        }
+        return;
+      }
+      f._next = to;
+      to._prev = f;
+      for (let x = to; x; x = x._next) x.parentStory = f.parentStory;
+    },
+    get previousTextFrame() { return f._prev; },
     remove() { f.removed = true; const i = page.frames.indexOf(f); if (i >= 0) page.frames.splice(i, 1); },
   };
   page.frames.push(f);
@@ -119,7 +152,7 @@ test('the boxes already there are emptied and threaded, and boxes are drawn only
   const a2 = frame(pages[1], { text: 'Multi-family sale' });
   const a3 = frame(pages[2], { text: 'Weatherby Vanguard' });
   frame(pages[2], { label: 'order-7935-holding', text: '7935' });
-  const chain = id.runLinerChain(fake, pc(pages[0]));
+  const chain = id.runLinerChain(fake, pc(pages[1]));
 
   assert.deepEqual(chain.folios, ['A2', 'A3', 'A4', 'A5', 'A6']);
   assert.equal(chain.frames[0], a2);
@@ -127,7 +160,64 @@ test('the boxes already there are emptied and threaded, and boxes are drawn only
   assert.equal(a2.nextTextFrame, a3, 'the story a check-in cut at the page edge is joined again');
   assert.equal(chain.story.contents, '', 'their old text goes: the listings replace it');
   assert.equal(chain.drawn.length, 3);
-  assert.equal(pages[0].frames.length, 0, 'nothing drawn before the boxes, not even on the page in view');
+  assert.equal(pages[0].frames.length, 0, 'nothing drawn before the page in view');
+});
+
+// YBB 12-17 (Michael, 2026-12-20): "can we make the liners start placing on
+// the page you have selected at the time? Right now it starts on the front
+// page". With boxes on A1 to A4 from the last placement, the listings went
+// back to A1 whatever page was in view.
+test('the listings start on the page in view; a box before it keeps the text it shows', () => {
+  const { pages, pc } = edition(FOLIOS);
+  const a1 = frame(pages[0], { text: 'Old listings on A1. Old listings on A2.', shown: 19 });
+  const a2 = frame(pages[1], { shown: 20, from: 19 });
+  const a3 = frame(pages[2], { shown: 0, from: 39 });
+  a1.nextTextFrame = a2;
+  a2.nextTextFrame = a3;
+  const chain = id.runLinerChain(fake, pc(pages[1]));
+
+  assert.deepEqual(chain.folios, ['A2', 'A3', 'A4', 'A5', 'A6']);
+  assert.deepEqual(chain.frames.slice(0, 2), [a2, a3]);
+  assert.equal(a1.parentStory.contents, 'Old listings on A1.', 'A1 keeps what it showed, with nothing overset');
+  assert.equal(a1.nextTextFrame, null, 'the thread from A1 is cut');
+  assert.equal(a2.previousTextFrame, null);
+  assert.notEqual(chain.story, a1.parentStory);
+  assert.equal(chain.story.contents, '');
+  assert.equal(pages[0].frames.length, 1, 'nothing drawn on A1');
+  assert.equal(chain.drawn.length, 3);
+});
+
+test('with no box on the page in view, one is drawn there, then the boxes after it are used', () => {
+  const { pages, pc } = edition(FOLIOS);
+  const a1 = frame(pages[0], { text: 'Old listings on A1.' });
+  const a4 = frame(pages[3], { text: 'Old listings on A4.' });
+  const chain = id.runLinerChain(fake, pc(pages[1]));
+
+  assert.deepEqual(chain.folios, ['A2', 'A4', 'A5', 'A6'], 'A3, between them, stays without one: a page of ads, most likely');
+  assert.equal(chain.frames[1], a4);
+  assert.equal(chain.frames[0].nextTextFrame, a4);
+  assert.equal(chain.drawn.length, 3);
+  assert.equal(a1.parentStory.contents, 'Old listings on A1.', 'a box before the page in view is left alone');
+  assert.equal(a4.parentStory.contents, '');
+});
+
+test('two boxes on a page before the page in view are left alone', () => {
+  const { pages, pc } = edition(FOLIOS);
+  frame(pages[0]);
+  frame(pages[0]);
+  assert.deepEqual(id.runLinerChain(fake, pc(pages[2])).folios, ['A3', 'A4', 'A5', 'A6']);
+});
+
+test('a thread that cannot be cut stops the placement, and the box before keeps its text', () => {
+  const { pages, pc } = edition(FOLIOS);
+  const a1 = frame(pages[0], { text: 'Old listings on A1. Old listings on A2.', shown: 19 });
+  const a2 = frame(pages[1], { shown: 20, from: 19 });
+  a1.nextTextFrame = a2;
+  const stuck = { ...fake, NothingEnum: undefined };
+  assert.throws(() => id.runLinerChain(stuck, pc(pages[1])),
+    /^Error: The classified box on A2 is threaded from A1, and the thread could not be cut\. Unthread it by hand, then place again\.$/);
+  assert.equal(a1.parentStory.contents, 'Old listings on A1.');
+  assert.deepEqual(pages.map((p) => p.frames.length), [1, 1, 0, 0, 0, 0], 'nothing drawn');
 });
 
 test('two boxes on one page are refused', () => {
@@ -210,6 +300,14 @@ test('a text frame where a box would go stops the placement, and nothing is draw
   assert.throws(() => id.runLinerChain(fake, pc(pages[1])),
     /^Error: A4 has a text frame where a classified box would go\. If it is your classified box, select it and place again\. If not, move it out of the way\.$/);
   assert.deepEqual(pages.map((p) => p.frames.length), before, 'no box drawn on any page');
+});
+
+test('a frame in the way on the page in view says how to start on another page', () => {
+  const { pages, pc } = edition(FOLIOS);
+  const x = pages[0].bounds[1];
+  frame(pages[0], { label: 'nameplate' }).geometricBounds = [100, x + 100, 300, x + 400];
+  assert.throws(() => id.runLinerChain(fake, pc(pages[0])),
+    /^Error: A1 has a text frame where a classified box would go\. If it is your classified box, select it and place again\. If not, move it out of the way\. The classifieds start on the page in view, A1: to start on another, double-click it in the Pages panel first\.$/);
 });
 
 test('every page with a frame in the way is named', () => {

@@ -84,6 +84,11 @@ active page, or the selection's parent page) and map it to its folio through the
 record. Today most of it takes the document's first page, or reads the folio from the file
 name. §6 lists every place that has to change.
 
+The layout window is `doc.layoutWindows.item(0)`. In UXP, InDesign's collections are not
+arrays: `doc.layoutWindows[0]` is undefined, and until 2026-12-20 that made the page in
+view read as the first page whatever was on screen (YBB's liners started on page 1 with
+page 3 in view).
+
 ### 3.3 Check In Spread
 
 1. **Save** the spread document. It stays on disk until both pages are in, so no failure
@@ -703,9 +708,15 @@ document, instead of a frame per page filled in advance.
    - every frame is labelled `classified-body`, which marks the story for the cut.
 
    With nothing selected (2026-12-19), Place Classifieds draws the chain itself:
-   - it threads the `classified-body` boxes already on the pages, in page order;
-   - it draws one more on each page after the last of them, inside the margins, its top
-     0.25 in below the top margin so the listings clear the folio;
+   - it starts on the page in view (2026-12-20), the page number at the bottom left of the
+     window. Double-clicking a page in the Pages panel makes it the page in view;
+     single-clicking only highlights it;
+   - it leaves the pages before that alone. A box there that is threaded into the chain
+     keeps the text it shows, and the thread is cut;
+   - it threads the `classified-body` boxes from the page in view on, in page order;
+   - it draws one on the page in view if that has none, and one on each page after the
+     last box, inside the margins, its top 0.25 in below the top margin so the listings
+     clear the folio;
    - it refuses a page with two classified boxes, or with a text frame where a box would go;
    - it takes off the empty boxes it drew at the end of the chain, the last one first.
      Taking a box out of the middle of a thread crashed InDesign a moment later, so an

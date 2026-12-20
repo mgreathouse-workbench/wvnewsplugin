@@ -80,7 +80,7 @@ function pageWithLabels(labels, { withGraphic = [] } = {}) {
   const page = { name: '1', allPageItems: items, parent: { allPageItems: [] } };
   const doc = {
     name: 'wv_EXT_101726_A6.indd',
-    layoutWindows: [{ activePage: page }],
+    layoutWindows: { length: 1, item: () => ({ activePage: page }) },
     pages: { item: () => page },
     swatches: { item: () => 'None' },
   };
