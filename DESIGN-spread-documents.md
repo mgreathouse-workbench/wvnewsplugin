@@ -1,12 +1,12 @@
 # Design: Open facing pages as one spread document
 
-**Status:** Agreed. The InDesign spike ran on 2026-12-17: **go** (§5). Michael accepted all eleven decisions in §2 on 2026-12-17. Steps 3a and 3b are done (§8).
+**Status:** Agreed. The InDesign spike ran on 2026-12-17: **go** (§5). Michael accepted all eleven decisions in §2 on 2026-12-17. Steps 1–7 are done (§8); step 8 is for after launch.
 §10 adds **YBB as one document**, a run of every page of the edition. Its spike is a go too, and Michael accepted its decisions 12–16 on 2026-12-17. Step 3a's code already handles a run.
 On 2026-12-18 Michael narrowed which pairs a newspaper opens as a spread: only a section's centre pages (decision 17). The same day he made YBB always open whole, switch or no switch (decision 18).
 **Date:** 2026-12-17
 **Owner:** Michael Greathouse
 **Repos touched:** `mgreathouse-workbench/wvnewsplugin` only. The server stays as it is (one optional addition in §9).
-**Target:** 0.4.2, **the Dec 26 launch build** (Michael, 2026-12-18: one plugin, with everything). It replaces 0.4.1, which lacked the YBB fixes of 2026-12-19 (classified boxes below the folio, banners sized to the column, ads wrapped 0.1667 in) and the call log. 0.4.1 replaced 0.4.0, which shipped on 2026-12-18 without decision 18 and the step 7 fixes. Open Spread for newspapers is behind a Setup switch that is off by default.
+**Target:** 0.4.2, **the Dec 26 launch build** (Michael, 2026-12-18: one plugin, with everything). It replaces 0.4.1, which lacked the YBB fixes of 2026-12-19 (classified boxes below the folio, banners sized to the column, ads wrapped 0.1667 in) and the call log. Since then, `main` has also had the page-in-view fix of 2026-12-20 (§3.2), so the Dec 26 build has it. 0.4.1 replaced 0.4.0, which shipped on 2026-12-18 without decision 18 and the step 7 fixes. Open Spread for newspapers is behind a Setup switch that is off by default.
 
 ---
 
@@ -666,6 +666,86 @@ edition (step 4):
        - A11's headers break between words: "DATA / CENTER" and "OCTOBER / REVENUE", with
          hyphenation off in both paragraphs.
    - Tests: 253 pass.
+   - **YBB 12-17 in InDesign, 2026-12-19 (0.4.2).** Opened whole, it worked, with four
+     things to fix. All are in §10.1 now:
+     - The category banners were the broadsheet's size. They are now sized to the column
+       they land in, 1.8875 in on YBB.
+     - The listings ran up into the folio. Place Classifieds with nothing selected now
+       draws its boxes with their tops 0.25 in below the top margin.
+     - Michael asked whether it could stack boxes on top of each other. It now refuses a
+       page with two classified boxes, or with a text frame where a box would go.
+     - Ads had no text wrap. Every ad well and Marketplace display ad now gets a 0.1667 in
+       (12 pt) bounding-box wrap, for every publication.
+   - **InDesign crashed twice,** about a minute after Place Classifieds on YBB.
+     - **Cause:** taking an empty threaded box out of the middle of the chain. The empty
+       boxes now come off the end of the chain only, last first.
+     - **Afterwards:** Michael placed the listings again and checked YBB in with no crash.
+     - **Call log:** the crash reports didn't say which call it was, so 0.4.2 logs every
+       call the panel makes into InDesign (`call-trace.js`). Each call writes
+       `[wvnews-call] name>` going in, then `name<` with the time or `name!` with the error.
+       The timers' calls are logged only for three minutes after any other call.
+   - **Seen in InDesign, 2026-12-20:**
+     - **Crash watch:** Place Classifieds ran four times on YBB with no crash. There have
+       been no crash reports since 2026-12-19 13:39. The call log stays on.
+     - **One panel freeze,** right after Place Classifieds at 01:52. Buttons didn't
+       respond, and closing and reopening the panel didn't help. Restarting InDesign cleared
+       it. The cause wasn't found, and it hasn't happened again.
+     - **Liners start on the page in view.** Michael asked for this, and §10.1 has it. The
+       first try still started on page 1. The cause was deeper: the page in view always
+       read as page 1 (§3.2). That was under everything that acts on the page in view with
+       nothing selected:
+       - Place ad;
+       - Refresh Artwork;
+       - Publish Ads;
+       - the colour check;
+       - the budget and Marketplace folios;
+       - the liners.
+
+       Fixed, with page 3 in view, the listings started on page 3 (14.8 s, no errors).
+       Cutting a thread in UXP (`nextTextFrame = NothingEnum.NOTHING`) was tried first on
+       a hidden scratch document: the frame before kept all its text.
+     - **The fix checked on a newspaper spread:** EXT Dec 18 A6|A7, the A section's centre
+       pair, with the switch on.
+       - A6 had been opened on its own first, so it was checked in before Open Spread,
+         which won't take a page that's already open.
+       - A7 was double-clicked in the Pages panel. InDesign then gave A7 as the page in
+         view.
+       - Place ad with nothing selected put order 7965 on A7, at the top left below the
+         folio, where it always goes.
+       - Refresh Artwork found A7's three wells: 7965 current, 7950 and 7945 with no
+         approved artwork. A6 has none, so the old reading would have found nothing.
+       - The folio for the colour check and the record is A7, by the code and the spread
+         record.
+       - Check In gave A6 and A7 one page each, with the right side, parent and no spread
+         record. A7's three ads were where they had been, and 7965's artwork was linked.
+       - Publish Ads wasn't run, because it changes the ads on staging. It finds the page
+         the same way Refresh Artwork does.
+     - **YBB 12-17 checked in whole (13:51)**
+       - **Before:** a copy of the saved document was checked first.
+         - The listings ran A3–A8 as one story of 32,037 characters, none overset.
+         - All 26 banners were there.
+         - The 12 ads had their wrap, none overlapping and none off the page.
+         - Nothing was on the pasteboard.
+       - **The split** took 8.4 s.
+       - **After,** on copies of the 12 files:
+         - each was one page, with its folio and parent;
+         - every ad was in the same place and the same size;
+         - all 26 banners were there;
+         - no listing box was overset.
+       - **Listing text:** A3, A5 and A8 matched character for character. A4, A6 and A7
+         each lost only the paragraph return at their end, because those pages end at the
+         end of a listing. It doesn't print.
+     - **Found, and it isn't the plugin:** every inside page of YBB prints "August 31 -
+       September 6, 2023 Vol. 49, Issue 35".
+       - That text is typed on the YBB template's "B-Inside Pages" parent. It doesn't use
+         the `editionDate` or `dateline` variables the plugin fills.
+       - It can't be fixed in the one document, because the split keeps each page file's
+         own parent (decision 3).
+       - Michael is fixing the template, on both servers, before Dec 26.
+     - **Not fixed, minor:** Check In leaves the spread's own file
+       (`wv_<ed>_A6-A7.indd`) in the plugin's temp folder, though §3.3 step 6 says it is
+       deleted. Page files stay there too, and it does no harm.
+   - Tests: 283 pass, lint clean, panel smoke run 19/19 (2026-12-20).
 8. **Later:** the §6.4 coordinate work to bring Paginate and Place snippet into spreads,
    and auto check-in for spreads (decision 8).
 
