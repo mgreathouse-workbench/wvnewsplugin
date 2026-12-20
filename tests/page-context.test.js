@@ -120,7 +120,7 @@ function spreadDoc({ kind = 'pair', on = {}, pasteboard = [] } = {}) {
   const label = JSON.stringify({ editionId: ED, key: 'A2-A3', kind, folios: ['A2', 'A3'], facings: [['A2', 'A3']] });
   const doc = {
     name: `wv_${ED}_A2-A3.indd`,
-    layoutWindows: [{ activePage: L }],
+    layoutWindows: windowOn(L),
     pages: { length: 2, item: (i) => [L, R][i] },
     swatches: { item: () => 'None' },
     extractLabel: (k) => (k === SPREAD_KEY ? label : ''),
@@ -148,13 +148,19 @@ function pageFile({ folio = 'A6', labels = [], pasteboard = [] } = {}) {
   spread.allPageItems = [...P.allPageItems, ...spread.pageItems];
   const doc = {
     name: `wv_${ED}_${folio}.indd`,
-    layoutWindows: [{ activePage: P }],
+    layoutWindows: windowOn(P),
     pages: { length: 1, item: () => P },
     swatches: { item: () => 'None' },
     extractLabel: (k) => (k === 'wvnews-folio' ? folio : ''),
   };
   open(doc);
   return { doc, P, items: byLabel };
+}
+
+// A document's layout windows as UXP gives them: a collection read with
+// item(i), where windows[0] is undefined, not an array.
+function windowOn(page) {
+  return { length: 1, item: (i) => (i === 0 ? { activePage: page } : undefined) };
 }
 
 function open(...docs) {
@@ -185,6 +191,17 @@ test('With nothing selected it is the page in view; a pasteboard selection does 
   assert.equal(id.pageContext().folio, 'A2', 'the window is on A2');
   select(items.loose);
   assert.equal(id.pageContext().folio, 'A2');
+});
+
+// YBB (2026-12-20): Place Classifieds started on page 1 with page 3 in view.
+// The window was read as doc.layoutWindows[0], undefined in UXP, so the page
+// in view was always the first.
+test('With nothing selected and the window on the right-hand page, it is that page', () => {
+  const { doc, R } = spreadDoc({ on: { A3: ['b'] } });
+  doc.layoutWindows = windowOn(R);
+  assert.equal(id.pageContext().folio, 'A3');
+  assert.equal(id.pageContext().page, R);
+  assert.equal(id.activePageLabel(), R.name);
 });
 
 test('A text selection counts by its frame', () => {

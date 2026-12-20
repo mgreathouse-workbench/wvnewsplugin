@@ -85,7 +85,7 @@ function pageWith(labels, { withGraphic = [], art = {}, folio = 'A6' } = {}) {
   const page = { name: '6', allPageItems: items, parent: { allPageItems: [] } };
   const doc = {
     name: 'wv_EXT_121826_A6.indd',
-    layoutWindows: [{ activePage: page }],
+    layoutWindows: { length: 1, item: () => ({ activePage: page }) },
     pages: { item: () => page },
     swatches: { item: () => 'None' },
     extractLabel: (k) => (k === 'wvnews-folio' ? folio : ''),

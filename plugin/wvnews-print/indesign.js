@@ -108,10 +108,18 @@ function activeDocument() {
   return app.activeDocument;
 }
 
+// A document's layout window, or null. InDesign's collections in UXP are
+// not arrays: doc.layoutWindows[0] is undefined there, so the page in view
+// read as page 1 whatever was on screen (found 2026-12-20, YBB). item(0) is
+// the window.
+function layoutWindowOf(doc) {
+  try { return doc.layoutWindows.length ? doc.layoutWindows.item(0) : null; } catch { return null; }
+}
+
 function activePageLabel() {
   const doc = activeDocument();
   try {
-    const win = doc.layoutWindows[0];
+    const win = layoutWindowOf(doc);
     if (win) return win.activePage.name;
   } catch { /* fall through */ }
   return null;
@@ -174,7 +182,7 @@ function pageOfItem(it) {
 
 function viewedPage(doc) {
   try {
-    const win = doc.layoutWindows.length ? doc.layoutWindows[0] : null;
+    const win = layoutWindowOf(doc);
     if (win && win.activePage) return win.activePage;
   } catch { /* no window */ }
   return doc.pages.item(0);
@@ -1375,52 +1383,100 @@ function textFrameInTheWay(id, page) {
   return null;
 }
 
+// Cut the thread into `f` from the frame before it, so the listings can
+// fill `f` without touching that frame. The text from `f` on is taken off
+// first, so the frame before keeps exactly the text it shows, with nothing
+// left overset. Tried in InDesign 2025 on a scratch document (2026-12-20).
+// → true when `f` starts a story of its own.
+function cutThreadBefore(id, f) {
+  let prev = null;
+  try { prev = f.previousTextFrame; } catch { /* none */ }
+  if (!prev) return true;
+  try {
+    const n = f.characters.length;
+    if (n) {
+      const chars = f.parentStory.characters;
+      chars.itemByRange(f.characters.item(0).index, chars.length - 1).remove();
+    }
+    prev.nextTextFrame = id.NothingEnum.NOTHING;
+  } catch (e) {
+    console.warn('[wvnews-print] could not cut the thread before a classified box:', e?.message || e);
+  }
+  try { return !f.previousTextFrame; } catch { return false; }
+}
+
 // Place Classifieds in a whole edition (YBB) with nothing selected: the
-// liner boxes, threaded in page order, for the listings to fill.
-//   - The boxes already there (labelled classified-body, one a page) are
-//     emptied and threaded: a check-in cut their story at each page edge.
-//     The listings replace their text anyway.
-//   - A box is drawn on every page after the last of them, or from the page
-//     in view when there are none, so the listings have somewhere to go.
-//     dropEmptyDrawn takes off the ones they did not reach.
+// liner boxes, threaded in page order, for the listings to fill. They start
+// on the page in view (Michael, 2026-12-20: "can we make the liners start
+// placing on the page you have selected at the time?").
+//   - The pages before it are left alone, their boxes too. A box there that
+//     is threaded into the page in view or after it keeps the text it shows
+//     (cutThreadBefore).
+//   - The boxes from the page in view on (labelled classified-body, one a
+//     page) are emptied and threaded: a check-in cut their story at each
+//     page edge. The listings replace their text anyway.
+//   - A box is drawn on the page in view if it has none, and on every page
+//     after the last of the boxes, so the listings have somewhere to go.
+//     dropEmptyDrawn takes off the ones they did not reach. A page between
+//     boxes that has none stays without one: a page of ads, most likely.
 //   - Nothing is drawn if a text frame is in the way on any of those pages
 //     (textFrameInTheWay): the placement stops and names them.
 // → { story, frames, folios, oneColumn: false, drawn }
 function runLinerChain(id, pc) {
   const { doc } = pc;
   const pages = asList(doc.pages);
-  const boxes = [];
-  for (const page of pages) {
-    const mine = asList(page.textFrames).filter((f) => {
+  const folioOf = (page) => folioOn(doc, page, pc.run) || String(page.name || '?');
+  let start = 0;
+  try { start = Math.max(0, Number(pc.page.documentOffset) || 0); } catch { /* the first page */ }
+  const boxAt = new Map();
+  for (let i = start; i < pages.length; i++) {
+    const mine = asList(pages[i].textFrames).filter((f) => {
       try { return String(f.label || '') === LINER_FRAME_LABEL; } catch { return false; }
     });
     if (mine.length > 1) {
-      throw new Error(`${folioOn(doc, page, pc.run) || 'A page'} has ${mine.length} classified boxes. Join them into one, or select the box the classifieds start in.`);
+      throw new Error(`${folioOn(doc, pages[i], pc.run) || 'A page'} has ${mine.length} classified boxes. Join them into one, or select the box the classifieds start in.`);
     }
-    if (mine.length) boxes.push(mine[0]);
+    if (mine.length) boxAt.set(i, mine[0]);
   }
-  const offsetOf = (page) => { try { return Number(page.documentOffset); } catch { return -1; } };
-  const from = boxes.length ? offsetOf(boxes[boxes.length - 1].parentPage) + 1 : offsetOf(pc.page);
+  const boxes = [...boxAt.values()];
+  const last = boxes.length ? Math.max(...boxAt.keys()) : start;
+  const drawOn = [];
+  if (!boxAt.has(start)) drawOn.push(start);
+  for (let i = last + 1; i < pages.length; i++) drawOn.push(i);
   const vp = doc.viewPreferences;
   const sH = vp.horizontalMeasurementUnits, sV = vp.verticalMeasurementUnits;
   vp.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
   vp.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
-  const drawn = [];
+  const drawnAt = new Map();
   try {
-    const blocked = [];
-    for (let i = Math.max(0, from); i < pages.length; i++) {
-      if (textFrameInTheWay(id, pages[i])) blocked.push(folioOn(doc, pages[i], pc.run) || String(pages[i].name || '?'));
-    }
+    const blocked = drawOn.filter((i) => textFrameInTheWay(id, pages[i]));
     if (blocked.length) {
-      const which = blocked.length === 1 ? `${blocked[0]} has a text frame` : `${blocked.slice(0, -1).join(', ')} and ${blocked[blocked.length - 1]} have text frames`;
-      throw new Error(`${which} where a classified box would go. If it is your classified box, select it and place again. If not, move it out of the way.`);
+      const names = blocked.map((i) => folioOf(pages[i]));
+      const which = names.length === 1 ? `${names[0]} has a text frame` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} have text frames`;
+      const elsewhere = blocked[0] === start ? ` The classifieds start on the page in view, ${names[0]}: to start on another, double-click it in the Pages panel first.` : '';
+      throw new Error(`${which} where a classified box would go. If it is your classified box, select it and place again. If not, move it out of the way.${elsewhere}`);
     }
-    for (let i = Math.max(0, from); i < pages.length; i++) drawn.push(drawLinerBox(id, pages[i]));
+    for (const f of boxes) {
+      let prev = null;
+      try { prev = f.previousTextFrame; } catch { /* none */ }
+      if (!prev || boxes.some((b) => sameItem(b, prev))) continue;
+      if (!cutThreadBefore(id, f)) {
+        let from = '';
+        try { from = ` from ${folioOf(prev.parentPage)}`; } catch { /* off the pages */ }
+        throw new Error(`The classified box on ${folioOf(f.parentPage)} is threaded${from}, and the thread could not be cut. Unthread it by hand, then place again.`);
+      }
+    }
+    for (const i of drawOn) drawnAt.set(i, drawLinerBox(id, pages[i]));
   } finally {
     vp.horizontalMeasurementUnits = sH;
     vp.verticalMeasurementUnits = sV;
   }
-  const frames = [...boxes, ...drawn];
+  const frames = [];
+  for (let i = start; i < pages.length; i++) {
+    const f = boxAt.get(i) || drawnAt.get(i);
+    if (f) frames.push(f);
+  }
+  const drawn = [...drawnAt.values()];
   if (!frames.length) throw new Error('There is no page left to put the classifieds on.');
   for (const f of boxes) { try { f.parentStory.contents = ''; } catch { /* empty already */ } }
   for (let k = 1; k < frames.length; k++) {
@@ -6415,7 +6471,7 @@ function bringPageToFront(editionId, folio) {
   try { id.app.activeDocument = doc; } catch { /* read-only on some builds */ }
   if (activeDocIsPage(editionId, folio).ok) return true;
   try {
-    const w = doc.layoutWindows && doc.layoutWindows.length ? doc.layoutWindows.item(0) : null;
+    const w = layoutWindowOf(doc);
     if (w && typeof w.bringToFront === 'function') w.bringToFront();
   } catch { /* fall through to the check */ }
   return activeDocIsPage(editionId, folio).ok;
