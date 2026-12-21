@@ -2214,22 +2214,21 @@ async function flowCombinedStoryStream(frame, story, styleMap, opts = {}) {
   const SPAN_KEYS = { kicker: 1, headline: 1, deck: 1 };
   for (let i = 0; i < regions.length && i < paras.length; i++) {
     const styleKey = regions[i].styleKey;
-    try {
-      const par = paras.item(i);
-      try {
-        par.spanColumnType = SPAN_KEYS[styleKey]
-          ? id.SpanColumnTypeOptions.SPAN_COLUMNS
-          : id.SpanColumnTypeOptions.SINGLE_COLUMN;
-      } catch {}
-    } catch {}
     const styleName = styleMap && styleMap.paragraph && styleMap.paragraph[styleKey];
-    if (!styleName) continue;
     try {
-      const style = doc.paragraphStyles.itemByName(styleName);
+      const style = styleName ? doc.paragraphStyles.itemByName(styleName) : null;
       if (style && style.isValid) {
         paras.item(i).applyParagraphStyle(style, true);
       }
     } catch { /* style application is best-effort */ }
+    // After the style: clearing overrides (the `true` above) puts the span
+    // back to one column. A headline word wider than that fits nowhere, and
+    // the box then shows none of the story (Opinion, 2026-12-21).
+    try {
+      paras.item(i).spanColumnType = SPAN_KEYS[styleKey]
+        ? id.SpanColumnTypeOptions.SPAN_COLUMNS
+        : id.SpanColumnTypeOptions.SINGLE_COLUMN;
+    } catch {}
   }
 }
 
@@ -2314,8 +2313,14 @@ function shownLength(story, frame) {
   let over = false;
   try { over = !!story.overflows; } catch {}
   if (!over) return { shown: total, total };
-  let last = frame;
-  try { const tc = story.textContainers; if (tc && tc.length) last = tc[tc.length - 1]; } catch {}
+  let frames = [frame];
+  try { const tc = story.textContainers; if (tc && tc.length) frames = Array.from({ length: tc.length }, (_, i) => tc[i]); } catch {}
+  // A frame that shows nothing has no characters, but InDesign still gives it
+  // a line: the first hidden one. So go back to a frame that shows something.
+  const showsNothing = (f) => { try { return f.characters.length === 0; } catch { return false; } };
+  while (frames.length && showsNothing(frames[frames.length - 1])) frames.pop();
+  if (!frames.length) return { shown: 0, total };
+  const last = frames[frames.length - 1];
   let shown = 0;
   try {
     const lc = last.lines.length;
@@ -3743,7 +3748,7 @@ async function openBuildDoc(templateEntry) {
 // number sits, and what its text variables show. InDesign writes both the
 // page number and a variable as the same character (18 hex) in `contents`;
 // only character by character does it say which is which. A frame without
-// that character has no page number to lose, and is not read any further.
+// that character has neither, and is not read any further.
 function datelineParts(story) {
   const text = String(story.contents || '');
   const pageNumbers = [];
@@ -3754,12 +3759,10 @@ function datelineParts(story) {
     const c = chars.item(i).contents;
     if (typeof c !== 'string' && /AUTO_PAGE_NUMBER/.test(String(c))) pageNumbers.push(i);
   }
-  if (pageNumbers.length) {
-    const vars = story.textVariableInstances;
-    for (let i = 0; i < vars.length; i++) {
-      const v = vars.item(i);
-      variables.push({ at: v.storyOffset.index, shows: v.resultText });
-    }
+  const vars = story.textVariableInstances;
+  for (let i = 0; i < vars.length; i++) {
+    const v = vars.item(i);
+    variables.push({ at: v.storyOffset.index, shows: v.resultText });
   }
   return { text, pageNumbers, variables };
 }
@@ -3865,7 +3868,8 @@ function stampFolio(doc, folio, edition, diag) {
   // XRef vars), so the dateline is LITERAL text styled with a "Dateline*"
   // paragraph style. Find pure-dateline frames on the masters + page and
   // replace their text with the edition date — or only the date in it, when
-  // the frame carries the page number too (dateline-fill.js).
+  // the frame holds anything else, and nothing in a list of pages
+  // (dateline-fill.js).
   if (edition && edition.editionDate) {
     const d2 = new Date(`${edition.editionDate}T00:00:00Z`);
     const longDate = !isNaN(d2.getTime())
@@ -3900,9 +3904,12 @@ function stampFolio(doc, folio, edition, diag) {
           const fill = dateFill(parts);
           if (fill.how === 'whole') story.contents = longDate;
           else if (fill.how === 'date') story.characters.itemByRange(fill.from, fill.to).contents = longDate;
+          else if (fill.how === 'leave') continue;
           else {
-            const msg = `DATE NOT FILLED IN — a header on ${folio} has the page number and no date the plugin can find. `
-              + 'Check the date on this page.';
+            const what = parts.pageNumbers.length
+              ? `a header on ${folio} has the page number and no date the plugin can find.`
+              : `"${firstWords(parts.text)}" on ${folio} is in a date style, and the plugin finds no date in it.`;
+            const msg = `DATE NOT FILLED IN — ${what} Check the date on this page.`;
             if (diag && !diag.includes(msg)) diag.push(msg);
             console.warn(`[wvnews-print] ${msg}`);
             continue;
@@ -4966,6 +4973,16 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
     const ncol = applyAutoColumns(doc, box.frame);
     console.log(`[wvnews-print] story box ${box.key} -> ${ncol} columns`);
     await flowCombinedStoryStream(box.frame, asset, styleMap, { includeHeadline: true });
+    // A first word too wide for its column hides the whole story, and the page
+    // just looks empty there.
+    const { shown, total } = shownLength(box.frame.parentStory, box.frame);
+    if (total && !shown) {
+      const line = `STORY NOT SHOWING — "${firstWords(asset.headline)}" shows none of its ${total} characters `
+        + `in ${box.key} on ${opts.folio || 'this page'}. Its headline is probably too big for the box: `
+        + 'make the headline smaller, or the box wider.';
+      console.warn(`[wvnews-print] ${line}`);
+      if (opts.diag) opts.diag.push(line);
+    }
     await placePhoto();
     return;
   }
