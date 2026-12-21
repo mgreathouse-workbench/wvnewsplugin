@@ -30,6 +30,7 @@ const { adKey, splitAdKey, adFrameLabel, parseAdFrameLabel } = require('./ad-pie
 const { headerSlugFor, orderCategories } = require('./classified-categories.js');
 // Michael 2026-12-17: the master a page gets, by the most specific match.
 const { OPENER_MASTER_NAME, INSIDE_MASTER_NAME, chooseMaster } = require('./master-pick.js');
+const { dateFill } = require('./dateline-fill.js');
 const { spreadFiles, nearestFolio, FOLIO_KEY, PB_KEY, SPREAD_KEY } = require('./spread-files.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
@@ -3738,6 +3739,31 @@ async function openBuildDoc(templateEntry) {
   return id.app.documents.add();
 }
 
+// What dateFill needs to know about a date frame: its text, where its page
+// number sits, and what its text variables show. InDesign writes both the
+// page number and a variable as the same character (18 hex) in `contents`;
+// only character by character does it say which is which. A frame without
+// that character has no page number to lose, and is not read any further.
+function datelineParts(story) {
+  const text = String(story.contents || '');
+  const pageNumbers = [];
+  const variables = [];
+  if (!text.includes('\u0018')) return { text, pageNumbers, variables };
+  const chars = story.characters;
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars.item(i).contents;
+    if (typeof c !== 'string' && /AUTO_PAGE_NUMBER/.test(String(c))) pageNumbers.push(i);
+  }
+  if (pageNumbers.length) {
+    const vars = story.textVariableInstances;
+    for (let i = 0; i < vars.length; i++) {
+      const v = vars.item(i);
+      variables.push({ at: v.storyOffset.index, shows: v.resultText });
+    }
+  }
+  return { text, pageNumbers, variables };
+}
+
 // Stamp document-level text variables that masters (and snippets) can
 // reference to render per-page chrome. We create:
 //
@@ -3749,7 +3775,7 @@ async function openBuildDoc(templateEntry) {
 // Designers drop these into the master via Type → Text Variables → Insert
 // Variable. Best-effort: never blocks the build if any one variable
 // can't be created.
-function stampFolio(doc, folio, edition) {
+function stampFolio(doc, folio, edition, diag) {
   const id = host();
   const set = (name, value) => {
     try {
@@ -3838,7 +3864,8 @@ function stampFolio(doc, folio, edition) {
   // The template has NO date text variable (only InDesign's built-in
   // XRef vars), so the dateline is LITERAL text styled with a "Dateline*"
   // paragraph style. Find pure-dateline frames on the masters + page and
-  // replace their text with the edition date.
+  // replace their text with the edition date — or only the date in it, when
+  // the frame carries the page number too (dateline-fill.js).
   if (edition && edition.editionDate) {
     const d2 = new Date(`${edition.editionDate}T00:00:00Z`);
     const longDate = !isNaN(d2.getTime())
@@ -3868,7 +3895,19 @@ function stampFolio(doc, folio, edition) {
             seen[sn] = (seen[sn] || 0) + 1;
             if (!isDateStyle(sn)) allDate = false;
           }
-          if (allDate) { try { story.contents = longDate; replaced++; } catch {} }
+          if (!allDate) continue;
+          const parts = datelineParts(story);
+          const fill = dateFill(parts);
+          if (fill.how === 'whole') story.contents = longDate;
+          else if (fill.how === 'date') story.characters.itemByRange(fill.from, fill.to).contents = longDate;
+          else {
+            const msg = `DATE NOT FILLED IN — a header on ${folio} has the page number and no date the plugin can find. `
+              + 'Check the date on this page.';
+            if (diag && !diag.includes(msg)) diag.push(msg);
+            console.warn(`[wvnews-print] ${msg}`);
+            continue;
+          }
+          replaced++;
         } catch {}
       }
     }
@@ -3937,31 +3976,37 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
   // Force "Page Snippet" placement semantics — same effect as
   // checking InDesign → Preferences → File Handling → Snippet Import
   // → "Position at original location" (which Blox's plugin relied on).
-  // With SnippetPosition.ORIGINAL_LOCATION the place point is IGNORED
-  // and the snippet's encoded absolute coordinates win, so a snippet
-  // authored at e.g. (0.25, 6.25) on an ET A1 lands at (0.25, 6.25) on
-  // every build — no per-snippet placement metadata required.
+  // With it on, the place point is IGNORED and the snippet's encoded
+  // absolute coordinates win, so a snippet authored at e.g. (0.25, 6.25)
+  // on an ET A1 lands at (0.25, 6.25) on every build — no per-snippet
+  // placement metadata required.
+  //
+  // The setting is documentPreferences.snippetImportUsesOriginalLocation.
+  // This used to ask for app.snippetImportPreferences, which InDesign does
+  // not have, so every snippet took the margin fallback below and landed
+  // with its top edge at the margin: `news` 0.08" too high, the Weston
+  // Democrat header 0.33" (found 2026-12-21).
   //
   // We set this just before the place() call and restore it after so
   // the plugin doesn't permanently change a designer's working
   // preference. Falls back to passing the page's margin as the place
-  // point if the enum isn't reachable (older UXP versions).
-  let restoreSnippetPosition = null;
+  // point if the setting isn't reachable (older UXP versions).
+  let restoreOriginalLocation = null;
   let originalLocationOK = false;
   try {
-    const prefs = id.app.snippetImportPreferences;
-    const SP = id.SnippetPosition;
-    if (prefs && SP && SP.ORIGINAL_LOCATION) {
-      restoreSnippetPosition = prefs.snippetPosition;
-      prefs.snippetPosition = SP.ORIGINAL_LOCATION;
-      originalLocationOK = true;
-      console.log('[wvnews-print] snippet placement: ORIGINAL_LOCATION (page-snippet mode)');
+    const prefs = id.app.documentPreferences;
+    const was = prefs.snippetImportUsesOriginalLocation;
+    if (typeof was === 'boolean') {
+      prefs.snippetImportUsesOriginalLocation = true;
+      restoreOriginalLocation = was;
+      originalLocationOK = prefs.snippetImportUsesOriginalLocation === true;
+      console.log('[wvnews-print] snippet placement: original location (page-snippet mode)');
     }
   } catch (e) {
-    console.warn('[wvnews-print] could not set snippetPosition; will fall back to margin-place-point:', e?.message || e);
+    console.warn('[wvnews-print] could not turn on original-location placement; will fall back to margin-place-point:', e?.message || e);
   }
 
-  // Margin-place-point fallback for when the snippetPosition pref
+  // Margin-place-point fallback for when the original-location setting
   // couldn't be set. Same logic as before — snippet's bbox top-left
   // lands at the page margin instead of the page edge.
   const marginPoint = originalLocationOK ? null : (() => {
@@ -3997,20 +4042,24 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
   ];
 
   // Collect the items this place actually created, by id-diff against the
-  // baseline snapshot taken before it ran.
+  // baseline snapshot taken before it ran: each one once (the page and its
+  // spread both list an item that touches the page), and only the outermost
+  // (what is inside a group moves with it, so moving both moves it twice).
   const newItems = () => {
-    const out = [];
+    const found = new Map();
     for (const container of [page, spread]) {
       if (!container) continue;
       try {
         const items = container.allPageItems;
         const len = (items && typeof items.length === 'number') ? items.length : 0;
         for (let i = 0; i < len; i++) {
-          try { if (!baselineIds.has(items[i].id)) out.push(items[i]); } catch {}
+          try { if (!baselineIds.has(items[i].id)) found.set(items[i].id, items[i]); } catch {}
         }
       } catch {}
     }
-    return out;
+    return [...found.values()].filter((it) => {
+      try { return !found.has(it.parent.id); } catch { return true; }
+    });
   };
 
   // A snippet authored on a LEFT-HAND page lands a page width off.
@@ -4022,9 +4071,10 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
   // document each folio is built as, it lands one full page width to the left
   // of the paper.
   //
-  // The correction is deliberately narrow: only an offset within a point of a
-  // whole page width is treated as this bug and moved back. Anything else is
-  // a designer's intentional bleed or a genuinely misplaced snippet, and
+  // The correction is deliberately narrow: only a snippet starting half to one
+  // and a half page widths left of the page is treated as this bug and moved
+  // back (checked against 50 snippets, 2026-12-21). Anything less is a
+  // designer's intentional bleed or a genuinely misplaced snippet, and
   // silently dragging that onto the page would hide a real problem.
   const recentreIfPageWidthOff = () => {
     const items = newItems();
@@ -4084,14 +4134,13 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
       }
     }
   } finally {
-    // Restore the designer's original snippetPosition preference so
-    // the plugin doesn't permanently change their working environment.
-    // No-op if we never set it (originalLocationOK == false).
-    if (originalLocationOK && restoreSnippetPosition != null) {
+    // Put the designer's own setting back so the plugin doesn't change
+    // their working environment. No-op if we never changed it.
+    if (restoreOriginalLocation != null) {
       try {
-        id.app.snippetImportPreferences.snippetPosition = restoreSnippetPosition;
+        id.app.documentPreferences.snippetImportUsesOriginalLocation = restoreOriginalLocation;
       } catch (e) {
-        console.warn('[wvnews-print] could not restore snippetPosition:', e?.message || e);
+        console.warn('[wvnews-print] could not restore the snippet position setting:', e?.message || e);
       }
     }
   }
@@ -6164,7 +6213,7 @@ async function buildEditionPages(edition, snippetsById, onProgress, { only = nul
         fillJumpLanding(doc, pageObj2, spread2, jumpQueue, styleMap, { diag, folio: pg.folio });
       }
 
-      stampFolio(doc, pg.folio, edition);
+      stampFolio(doc, pg.folio, edition, diag);
 
       // Save the built page to a temp file, read its bytes, and check it
       // in to the website (Firebase Storage) as a new version. keepLock
@@ -6585,5 +6634,5 @@ module.exports = {
   uiBrightness, groupStoryBlock, frameToJumpFrom,
   liveAreaOrigin, adSlotBounds, placeAdSlotsForPage,
   placeClassifiedSection, setFeaturedBorder,
-  anchorInlines, frameColumnWidthPt, runLinerChain, dropEmptyDrawn, linerBoxBounds, captureOverflow, previousBreak, fillJumpLanding, jumpSlug, placeStoryAsset, planBuildRun, jumpRunNotes, // for their tests
+  anchorInlines, frameColumnWidthPt, runLinerChain, dropEmptyDrawn, linerBoxBounds, captureOverflow, previousBreak, fillJumpLanding, jumpSlug, placeStoryAsset, planBuildRun, jumpRunNotes, placeSnippetIntoActiveDoc, stampFolio, // for their tests
 };
