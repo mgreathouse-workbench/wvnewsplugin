@@ -3976,10 +3976,15 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
   // Force "Page Snippet" placement semantics — same effect as
   // checking InDesign → Preferences → File Handling → Snippet Import
   // → "Position at original location" (which Blox's plugin relied on).
-  // With it on, the place point is IGNORED and the snippet's encoded
-  // absolute coordinates win, so a snippet authored at e.g. (0.25, 6.25)
-  // on an ET A1 lands at (0.25, 6.25) on every build — no per-snippet
-  // placement metadata required.
+  // With it on, the snippet's encoded absolute coordinates win over the
+  // place point, so a snippet authored at e.g. (0.25, 6.25) on an ET A1
+  // lands at (0.25, 6.25) on every build — no per-snippet placement
+  // metadata required.
+  //
+  // THE PLACE POINT MUST STILL BE GIVEN. Without one, and with any document
+  // window open (a build always has one), InDesign ignores the setting and
+  // drops the snippet at the paper's corner: A2 landed 0.25" too far left
+  // and 0.31" too high (2026-12-21).
   //
   // The setting is documentPreferences.snippetImportUsesOriginalLocation.
   // This used to ask for app.snippetImportPreferences, which InDesign does
@@ -3989,27 +3994,22 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
   //
   // We set this just before the place() call and restore it after so
   // the plugin doesn't permanently change a designer's working
-  // preference. Falls back to passing the page's margin as the place
-  // point if the setting isn't reachable (older UXP versions).
+  // preference. The place point is the page's margin, so an InDesign that
+  // hasn't the setting, or ignores it, puts the snippet's top left there.
   let restoreOriginalLocation = null;
-  let originalLocationOK = false;
   try {
     const prefs = id.app.documentPreferences;
     const was = prefs.snippetImportUsesOriginalLocation;
     if (typeof was === 'boolean') {
       prefs.snippetImportUsesOriginalLocation = true;
       restoreOriginalLocation = was;
-      originalLocationOK = prefs.snippetImportUsesOriginalLocation === true;
       console.log('[wvnews-print] snippet placement: original location (page-snippet mode)');
     }
   } catch (e) {
-    console.warn('[wvnews-print] could not turn on original-location placement; will fall back to margin-place-point:', e?.message || e);
+    console.warn('[wvnews-print] could not turn on original-location placement; the snippet goes to the margin:', e?.message || e);
   }
 
-  // Margin-place-point fallback for when the original-location setting
-  // couldn't be set. Same logic as before — snippet's bbox top-left
-  // lands at the page margin instead of the page edge.
-  const marginPoint = originalLocationOK ? null : (() => {
+  const marginPoint = (() => {
     try {
       const vp = doc.viewPreferences;
       const oH = vp.horizontalMeasurementUnits, oV = vp.verticalMeasurementUnits;
@@ -4019,7 +4019,6 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
       const point = [mp.left, mp.top];
       vp.horizontalMeasurementUnits = oH;
       vp.verticalMeasurementUnits   = oV;
-      console.log(`[wvnews-print] using fallback place point at margin: [${point[0]}, ${point[1]}] in`);
       return point;
     } catch (e) {
       console.warn('[wvnews-print] could not read margins; falling back to no-point place:', e?.message || e);
@@ -4030,11 +4029,9 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
   const attempts = [
     // page.place() proved reliable in the current UXP InDesign build;
     // try it first. doc.place(...) variants stay as fallbacks for older
-    // UXP versions where page.place is unavailable. In page-snippet
-    // mode no place point is needed — the snippet's encoded coords win.
+    // UXP versions where page.place is unavailable.
     () => {
       if (typeof page.place !== 'function') throw new Error('page.place unavailable');
-      if (originalLocationOK) return page.place(tempPath);
       return marginPoint ? page.place(tempPath, marginPoint) : page.place(tempPath);
     },
     () => doc.place(tempPath, true, { destination: page }),
