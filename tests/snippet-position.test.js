@@ -7,6 +7,10 @@
 // With it on, a snippet drawn on a left-hand page lands one page width off to
 // the left, and the step that brings it back must move each item once.
 //
+// InDesign honours that setting only when the place call is given a point too.
+// Without one it drops the snippet at the paper's corner, which is where the
+// first fix put A2 in a real build.
+//
 //   npm test
 
 const test = require('node:test');
@@ -28,7 +32,7 @@ const { placeSnippetIntoActiveDoc } = require('../plugin/wvnews-print/indesign.j
 
 // An 11 x 21.36 page. `drawn` is what the snippet holds, page-relative inches.
 // A group's children are listed by allPageItems too, and follow it when it moves.
-function setUp(drawn, { setting = false } = {}) {
+function setUp(drawn, { setting = false, ignored = false } = {}) {
   const prefs = setting === null ? {} : { snippetImportUsesOriginalLocation: setting };
   fake.app.documentPreferences = prefs;
   const spread = { id: 'spread' };
@@ -39,6 +43,7 @@ function setUp(drawn, { setting = false } = {}) {
     const it = { id: spec.id, parent, geometricBounds: [...spec.at], moves: 0 };
     it.kids = (spec.kids || []).map((k) => make(k, it));
     it.shift = (dx) => { it.geometricBounds[1] += dx; it.geometricBounds[3] += dx; it.kids.forEach((k) => k.shift(dx)); };
+    it.drop = (dy) => { it.geometricBounds[0] += dy; it.geometricBounds[2] += dy; it.kids.forEach((k) => k.drop(dy)); };
     it.move = (_to, [dx]) => { it.moves++; it.shift(dx); };
     return it;
   };
@@ -46,6 +51,14 @@ function setUp(drawn, { setting = false } = {}) {
   page.place = (file, point) => {
     calls.push({ point, original: prefs.snippetImportUsesOriginalLocation });
     all = drawn.map((s) => make(s, spread));
+    // As InDesign 2025 does with a document window open: the drawn position
+    // needs the setting AND a point; a point alone takes the top left corner
+    // there; no point is the paper's corner.
+    if (prefs.snippetImportUsesOriginalLocation && point && !ignored) return;
+    const [x, y] = point || [0, 0];
+    const dx = x - Math.min(...all.map((it) => it.geometricBounds[1]));
+    const dy = y - Math.min(...all.map((it) => it.geometricBounds[0]));
+    all.forEach((it) => { it.shift(dx); it.drop(dy); });
   };
   // The spread lists everything; the page lists what touches it.
   Object.defineProperty(spread, 'allPageItems', { get: () => flat(all) });
@@ -58,10 +71,10 @@ function setUp(drawn, { setting = false } = {}) {
 
 const near = (a, b) => a.forEach((n, i) => assert.ok(Math.abs(n - b[i]) < 1e-9, `${a} is not ${b}`));
 
-test('a snippet is placed where it was drawn, with no place point', async () => {
+test('a snippet is placed where it was drawn, and the place call has a point', async () => {
   const s = setUp([{ id: 'head', at: [0.583, 0.25, 2, 10.75] }]);
   assert.equal(await placeSnippetIntoActiveDoc(s.doc, '/x.idms', { name: 'weston_democrat' }), true);
-  assert.deepEqual(s.calls, [{ point: undefined, original: true }]);
+  assert.deepEqual(s.calls, [{ point: [0.25, 0.25], original: true }]);
   near(s.item('head').geometricBounds, [0.583, 0.25, 2, 10.75]);
   assert.equal(s.item('head').moves, 0);
 });
@@ -82,10 +95,16 @@ test('the setting is put back when nothing could be placed', async () => {
 });
 
 test('an InDesign without the setting still gets the snippet, at the margin', async () => {
-  const s = setUp([{ id: 'a', at: [0.25, 0.25, 2, 2] }], { setting: null });
+  const s = setUp([{ id: 'a', at: [0.58, -10.75, 2, -8] }], { setting: null });
   assert.equal(await placeSnippetIntoActiveDoc(s.doc, '/x.idms', {}), true);
-  assert.deepEqual(s.calls[0].point, [0.25, 0.25]);
+  near(s.item('a').geometricBounds, [0.25, 0.25, 1.67, 3]);
   assert.equal('snippetImportUsesOriginalLocation' in s.prefs, false);
+});
+
+test('an InDesign that ignores the setting puts the snippet at the margin, never the corner', async () => {
+  const s = setUp([{ id: 'a', at: [0.307, -10.75, 3, -0.25] }], { ignored: true });
+  await placeSnippetIntoActiveDoc(s.doc, '/x.idms', {});
+  near(s.item('a').geometricBounds, [0.25, 0.25, 2.943, 10.75]);
 });
 
 test('a snippet drawn on a left-hand page comes back onto the page, its inset kept', async () => {
