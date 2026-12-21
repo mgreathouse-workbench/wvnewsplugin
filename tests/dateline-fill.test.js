@@ -5,6 +5,10 @@
 // so its page number was erased. Now a frame with a page number in it gets
 // only its date changed.
 //
+// The Exponent's front page has INSIDE boxes ("OPINION / Page A6") in the date
+// style TodaysDateWeather, and the date was typed over them. Now a frame is
+// filled only when what it holds is a date, or nothing.
+//
 //   npm test
 
 const test = require('node:test');
@@ -16,9 +20,33 @@ const { dateFill } = require('../plugin/wvnews-print/dateline-fill.js');
 
 const OLD = 'Tuesday, June 13, 2023';
 
-test('a frame with no page number is replaced whole, as before', () => {
-  assert.deepEqual(dateFill({ text: '\u0018' }), { how: 'whole' });
-  assert.deepEqual(dateFill({ text: 'Any old words' }), { how: 'whole' });
+test('a frame holding only a date, or nothing, is replaced whole', () => {
+  // The date frames in the papers' templates and snippets.
+  const variables = ['Tuesday', 'June', '13', '2023'].map((shows, i) => ({ at: i, shows }));
+  for (const text of ['\u0018', '\u0018, \u0018 \u0018, \u0018', '\u0018 - \u0018', '', ' ', ',  , ']) {
+    assert.deepEqual(dateFill({ text }), { how: 'whole' }, JSON.stringify(text));
+    assert.deepEqual(dateFill({ text, variables }), { how: 'whole' }, JSON.stringify(text));
+  }
+  for (const text of [OLD, 'TUESDAY, JUNE 13, 2023', 'June 13', 'Sat., Dec. 26, 2026', 'December 26th - 27th, 2026', 'Saturday\rDecember 26']) {
+    assert.deepEqual(dateFill({ text }), { how: 'whole' }, text);
+  }
+});
+
+test('a list of pages in a date style is left alone', () => {
+  // Every one in the Exponent's front page and Sports snippets.
+  for (const text of ['OPINION\rPage A6', 'COURT\rPage A3', 'NATION & WORLD\rPages A4, A7', 'TODAY IN HISTORY\rPage A2',
+    'BON APPETIT!\rPage A4', ' ON TV, Page A2', ' LOCAL GAMES, Page A4', ' SCOREBOARD, Page A5']) {
+    assert.deepEqual(dateFill({ text }), { how: 'leave' }, text);
+  }
+});
+
+test('a date among other words is replaced on its own', () => {
+  assert.deepEqual(dateFill({ text: `$2.00 | ${OLD}` }), { how: 'date', from: 8, to: 7 + OLD.length });
+  assert.deepEqual(dateFill({ text: 'Clarksburg \u0018', variables: [{ at: 11, shows: OLD }] }), { how: 'date', from: 11, to: 11 });
+});
+
+test('other words and no date: left alone, for the report to name', () => {
+  assert.deepEqual(dateFill({ text: 'DATE GOES HERE' }), { how: 'keep' });
 });
 
 test('the date variable beside a page number is replaced on its own', () => {
@@ -127,4 +155,20 @@ test('a page number and no date: nothing is erased, and the report says so once'
   assert.equal(a.reads(), 'Page <n>');
   assert.equal(diag.length, 1);
   assert.match(diag[0], /DATE NOT FILLED IN/);
+});
+
+test("the Exponent's front page: the date is filled in and the page list stays", () => {
+  const date = header([{ variable: 'Tuesday' }, ', ', { variable: 'June' }, ' ', { variable: '13' }, ', ', { variable: '2023' }]);
+  const inside = ['OPINION\rPage A6', 'COURT\rPage A3', 'NATION & WORLD\rPages A4, A7'];
+  const boxes = inside.map((text) => header([text], 'TodaysDateWeather'));
+  assert.deepEqual(stamp([date, ...boxes]), []);
+  assert.equal(date.reads(), 'Wednesday, December 30, 2026');
+  assert.deepEqual(boxes.map((b) => b.reads()), inside);
+});
+
+test('words with no date in a date style: kept, and the report quotes them', () => {
+  const frame = header(['DATE GOES HERE']);
+  const diag = stamp([frame]);
+  assert.equal(frame.reads(), 'DATE GOES HERE');
+  assert.deepEqual(diag, ['DATE NOT FILLED IN — "DATE GOES HERE" on A3 is in a date style, and the plugin finds no date in it. Check the date on this page.']);
 });
