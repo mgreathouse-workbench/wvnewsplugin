@@ -487,7 +487,7 @@ function buildMarketplaceText(kind, items) {
 // banner to be anchored into, the same placeholder a classified category gets.
 function buildLegalBlocks(items, { banner = false } = {}) {
   const blocks = [];
-  if (banner) blocks.push({ align: 'center', runs: [{ text: '' }] });
+  if (banner) blocks.push({ align: 'center', keepNext: true, runs: [{ text: '' }] });
   items.forEach((l, idx) => {
     if (idx > 0) blocks.push({ align: 'left', runs: [{ text: '' }] });
     // Title is intentionally not placed — body text only.
@@ -540,10 +540,10 @@ function buildClassifiedBlocks(items, resolveHeaderSlug) {
     if (slug) {
       // Empty, centered paragraph the header graphic gets anchored into.
       headerAnchors.push({ paraIdx: blocks.length, slug });
-      push({ align: 'center', runs: [{ text: '' }] }, cat);
+      push({ align: 'center', keepNext: true, runs: [{ text: '' }] }, cat);
     } else {
       headerIdx.push(blocks.length);
-      push({ align: 'left', runs: [{ text: cat }] }, cat);
+      push({ align: 'left', keepNext: true, runs: [{ text: cat }] }, cat);
     }
     let firstInCat = true;
     for (const it of byCat.get(cat)) {
@@ -569,7 +569,7 @@ function buildClassifiedBlocks(items, resolveHeaderSlug) {
       const photoUrl = String(it.photoUrl || '').trim();
       if (photoUrl) {
         photoAnchors.push({ paraIdx: blocks.length, url: photoUrl });
-        push({ align: 'center', runs: [{ text: '' }] }, cat);
+        push({ align: 'center', keepNext: true, runs: [{ text: '' }] }, cat);
       }
       const look = classifiedPresentation(it);
       if (look.headlineBold || look.frameWeightPt) adPara.push({ idx: blocks.length, headline: head, look });
@@ -600,6 +600,35 @@ function sizeClassifiedHeaderFrame(id, gframe, widthPt) {
 // at its native column width, which oversets the line and spins fitOrThread
 // into empty columns. The PDFs are ~5.06:1 (118.497 × 23.4).
 const HEADER_ASPECT = 23.3998 / 118.497; // height / width
+
+// Widows and orphans in placed liners: InDesign's Keep Options (Michael,
+// 2026-12-22). They are off unless set, so listings broke across columns with
+// one line left behind, and a category header could end a column with its
+// listings in the next.
+//
+// Two lines at each end, not "keep all lines together": a listing taller than
+// what is left of every column would then fit nowhere, and all the text after
+// it would be overset. A listing of three lines or fewer never breaks.
+//
+// They act at column and frame breaks.
+const KEEP_LINES = 2;
+
+// Keep at least KEEP_LINES lines of each paragraph of `text` on both sides of
+// a column break.
+function keepLinesTogether(text) {
+  try {
+    text.keepLinesTogether = true;
+    text.keepAllLinesTogether = false;
+    text.keepFirstLines = KEEP_LINES;
+    text.keepLastLines = KEEP_LINES;
+  } catch (e) { console.warn('[wvnews-print] keep options not set:', e?.message || e); }
+}
+
+// Keep a header, photo or name with the first lines of what it heads. Set
+// again after a paragraph style is applied, which can clear it.
+function keepWithNextLines(para) {
+  try { para.keepWithNext = KEEP_LINES; } catch (e) { console.warn('[wvnews-print] keep with next not set:', e?.message || e); }
+}
 
 // Get/create the marker paragraph style for a category. Applied to each header
 // paragraph so its category survives even if the banner image is deleted — the
@@ -672,6 +701,7 @@ function _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt) {
   vp.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
   try {
     try { const st = ensureHeaderStyle(id, doc, slug); if (st) para.appliedParagraphStyle = st; } catch (e) {}
+    keepWithNextLines(para);
     const ip = para.insertionPoints.item(0);
     if (!isSetInFrame(ip)) return false;
     const wPt = inlineWidthPt(ip, widthPt);
@@ -950,7 +980,7 @@ function buildObitBlocks(items) {
     if (url) {
       // Empty, centered paragraph that the photo gets anchored into.
       photoAnchors.push({ paraIdx: blocks.length, url });
-      blocks.push({ align: 'center', runs: [{ text: '' }] });
+      blocks.push({ align: 'center', keepNext: true, runs: [{ text: '' }] });
     }
     // Name (bold) + city on the lead line.
     const name = String(it.name || '').trim();
@@ -958,7 +988,7 @@ function buildObitBlocks(items) {
     const lead = [];
     if (name) lead.push({ text: name, bold: true });
     if (city) lead.push({ text: (name ? ', ' : '') + city });
-    if (lead.length) blocks.push({ align: 'left', runs: lead });
+    if (lead.length) blocks.push({ align: 'left', keepNext: true, runs: lead });
     // Body.
     const body = String(it.text || '').trim();
     if (body) blocks.push({ align: 'left', runs: [{ text: body }] });
@@ -1681,7 +1711,9 @@ function placeMarketplaceBlockAt(pc, kind, items, styleMap, headerUrls = null, p
       if (style && style.isValid) {
         const paras = frame.parentStory.paragraphs;
         for (const i of headerIdx) {
-          if (i < paras.length) paras.item(i).applyParagraphStyle(style, true);
+          if (i >= paras.length) continue;
+          paras.item(i).applyParagraphStyle(style, true);
+          keepWithNextLines(paras.item(i));
         }
       }
     } catch (e) { console.warn('[wvnews-print] classified header styling skipped:', e?.message || e); }
@@ -5898,6 +5930,13 @@ async function placeClassifiedSection(page, spread, items, styleMap, doc) {
     console.warn('[wvnews-print] classified header styling skipped:', e?.message || e);
   }
 
+  // Widows and orphans, after the header style (keepWithNextLines).
+  try {
+    const story = frame.parentStory;
+    keepLinesTogether(story.texts.item(0));
+    for (const i of headerIdx) if (i < story.paragraphs.length) keepWithNextLines(story.paragraphs.item(i));
+  } catch (e) { console.warn('[wvnews-print] classified keep options skipped:', e?.message || e); }
+
   // Paid add-ons (applyClassifiedAddOns).
   applyClassifiedAddOns(doc, frame.parentStory, adPara);
   return placedIds;
@@ -6089,6 +6128,7 @@ function applyRichTextToFrame(id, frame, blocks, baseFormat = null) {
     try { t.leftIndent = 0; } catch (e) {}
     try { t.rightIndent = 0; } catch (e) {}
     try { t.firstLineIndent = 0; } catch (e) {}
+    keepLinesTogether(t);
   }
 
   const JUST = {
@@ -6112,6 +6152,11 @@ function applyRichTextToFrame(id, frame, blocks, baseFormat = null) {
       const j = JUST[blocks[bi].align];
       if (j != null) { try { paras.item(bi).justification = j; } catch (e) { /* keep base */ } }
     }
+  }
+
+  // Headers, photos and names stay with what they head (see KEEP_LINES).
+  for (let bi = 0; bi < blocks.length && bi < paras.length; bi++) {
+    if (blocks[bi].keepNext) keepWithNextLines(paras.item(bi));
   }
 
   // Inline character formatting. Each range is wrapped so one missing font
@@ -6887,5 +6932,6 @@ module.exports = {
   uiBrightness, groupStoryBlock, frameToJumpFrom,
   liveAreaOrigin, adSlotBounds, placeAdSlotsForPage,
   placeClassifiedSection, setFeaturedBorder,
+  buildClassifiedBlocks, buildLegalBlocks, buildObitBlocks, applyRichTextToFrame,
   anchorInlines, frameColumnWidthPt, runLinerChain, dropEmptyDrawn, linerBoxBounds, captureOverflow, previousBreak, fillJumpLanding, jumpSlug, placeStoryAsset, planBuildRun, jumpRunNotes, placeSnippetIntoActiveDoc, stampFolio, splitSnippetPieces, holdsPlacedContent, markSnippetPieces, SNIPPET_KEY, // for their tests
 };
