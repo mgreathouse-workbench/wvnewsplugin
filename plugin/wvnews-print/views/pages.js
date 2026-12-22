@@ -169,8 +169,7 @@ function createPagesView({ html, cx, fmt, ui }) {
     else if (lock && !lockLive) state = ui.badge(`v${file.currentVersion || 0}`, 'neutral', 'An expired lock is still recorded; opening the page clears it.');
     else state = file.currentVersion ? ui.badge(`v${file.currentVersion}`, 'neutral', `Version ${file.currentVersion} on the website`) : ui.badge('Empty', 'neutral', 'No version yet');
 
-    const snip = p.snippetId ? s.snippetsById[p.snippetId] : null;
-    const snipLabel = snip ? snip.name : (p.snippetId ? 'Snippet missing from library' : 'No snippet');
+    const pending = s.snippetChange && s.snippetChange.folio === p.folio ? s.snippetChange : null;
     const openTitle = theirs
       ? `${lock.displayName || 'Someone'} has this page. If the lock is yours from another session, it will open.`
       : d.oneDocument ? 'Check out every page and open them in InDesign as one document' : 'Check out and open in InDesign';
@@ -189,13 +188,58 @@ function createPagesView({ html, cx, fmt, ui }) {
 
     return html`<div class="${cx('row', mineHeld && 'is-mine', isLeft && 'row--pair-left')}">
       <span class="cell-folio">${p.folio}</span>
-      <span class="cell-main"><span class="${cx('row-text', !snip && 'is-dim')}">${snipLabel}</span></span>
+      <span class="cell-main">${snippetPicker(s, ed, p, pending, busy || theirs)}</span>
       <span class="cell-state">${state}</span>
       <span class="cell-actions">
         ${theirs || inSpread ? '' : ui.action({ label: 'Rebuild', action: 'rebuildPage', arg: p.folio, disabled: busy || !file, secondary: true, title: 'Rebuild only this page from the latest grid' })}
         ${isLeft ? openSpreadAction(s, ed, pair, busy) : ''}
         ${primary}
       </span>
+    </div>${pending ? snippetConfirm(s, p, pending, busy) : ''}`;
+  }
+
+  // The page's snippet, as a menu: picking one asks first (snippetConfirm).
+  // The publication's snippets and the shared ones, as Setup lists them; a
+  // snippet gone from the library is kept as a choice so the menu can show it.
+  // Someone else's page has the menu off: their copy would not change.
+  function snippetPicker(s, ed, p, pending, disabled) {
+    const eligible = (s.snippets || []).filter((x) => !x.siteId || x.siteId === ed.siteId);
+    const options = [
+      { value: '', label: 'No snippet' },
+      ...eligible.map((x) => ({ value: x.id, label: x.category ? `${x.name} · ${x.category}` : x.name })),
+    ];
+    if (p.snippetId && !eligible.some((x) => x.id === p.snippetId)) {
+      options.push({ value: p.snippetId, label: (s.snippetsById[p.snippetId] || {}).name || 'Snippet missing from library' });
+    }
+    return ui.picker({
+      id: `page-snip-${p.folio}`, change: 'pickSnippet', arg: p.folio, placeholder: 'No snippet',
+      value: pending ? pending.snippetId : (p.snippetId || ''), options, disabled,
+    });
+  }
+
+  // Asks before a page's snippet changes, saying what will happen to it.
+  function snippetConfirm(s, p, pending, busy) {
+    const nameOf = (sid) => (!sid ? 'no snippet' : ((s.snippetsById[sid] || {}).name || 'a snippet missing from the library'));
+    const was = nameOf(p.snippetId);
+    const now = nameOf(pending.snippetId);
+    const file = s.pageFiles[p.folio];
+    const built = !!(file && Number(file.currentVersion) > 0);
+    let text;
+    let label = 'Change Snippet';
+    if (pending.onPage) {
+      text = html`<b>Change ${p.folio} from ${was} to ${now}?</b> ${p.folio} is open here: the old snippet comes off the page, except any of its boxes holding a story, photo or ad, and ${pending.snippetId ? 'the new one goes where it was drawn' : 'nothing takes its place'}. Liners and everything else on the page stay. The page plan on the website changes too.`;
+    } else if (built) {
+      label = 'Save to Plan';
+      text = html`<b>Change ${p.folio} from ${was} to ${now} in the page plan?</b> ${p.folio} is not open here, so only the plan changes: the page keeps ${was} until it is rebuilt. To change it on the page, cancel, open ${p.folio}, and pick it again.`;
+    } else {
+      text = html`<b>Change ${p.folio} from ${was} to ${now}?</b> ${p.folio} is not built yet, so it builds with ${now}.`;
+    }
+    return html`<div class="callout callout--notice">
+      <div class="callout-text">${text}</div>
+      <div class="callout-actions">
+        ${ui.button({ label: 'Cancel', action: 'cancelSnippet', variant: 'secondary', quiet: true })}
+        ${ui.button({ label, action: 'confirmSnippet', variant: 'cta', disabled: busy })}
+      </div>
     </div>`;
   }
 

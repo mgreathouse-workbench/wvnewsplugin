@@ -185,6 +185,7 @@ const store = createStore({
   // Setup → "Open facing pages as spreads (beta)": off unless turned on.
   spreadsBeta: persist.spreadsBeta != null ? !!persist.spreadsBeta : !!prefs.read().spreadsBeta,
   confirmBuild: false,
+  snippetChange: null,   // { folio, snippetId, onPage } while a page row asks to confirm
   openDocs: [],
   frontFolio: '',
   sweepWarned: null,
@@ -320,6 +321,8 @@ createEvents({
       confirmBuild: () => P.build(),
       cancelBuild: () => P.cancelBuild(),
       refreshPlacedAds: () => P.refreshPlacedAds(),
+      confirmSnippet: () => P.changeSnippet(),
+      cancelSnippet: () => P.cancelSnippet(),
       // budget
       loadBudget: () => B.load(),
       paginate: (folio) => B.paginate(folio),
@@ -349,6 +352,7 @@ createEvents({
       setBlock: (value) => B.setBlock(value),
       setAutoCheckin: (value) => P.setAutoCheckin(value),
       setSpreadsBeta: (value) => P.setSpreadsBeta(value),
+      pickSnippet: (value, folio) => P.pickSnippet(value, folio),
     },
     input: {
       setSignInCode: (value) => S.setSignInCode(value),

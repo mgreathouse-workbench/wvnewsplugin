@@ -1,0 +1,193 @@
+// InDesign check of Change Snippet (indesign.js changeSnippetOnPage and
+// placeSnippetIntoActiveDoc with a target page). Run it with
+// dev/check-change-snippet.mjs, which passes the arguments in an app label and
+// waits for the result.
+//
+// It works on documents made from the template it is given, opened without
+// windows (or with them, --windows on), and closes everything it opens without
+// saving, except the one copy it saves in the output folder to reopen. The
+// snippets are read from disk: the website is not called.
+//
+//   1. baseline  The snippet placed on a one-page document, as a build does:
+//                where it lands, and that its pieces are marked.
+//   2. run       A six-page document labelled as a whole edition (YBB opened
+//                whole: spreads A1, A2|A3, A4|A5, A6). The snippet placed on
+//                left-hand and right-hand pages lands on the page asked for,
+//                where it lands in the baseline.
+//   3. change    On A3: the old snippet's pieces come off, a marked box
+//                holding text stays (unmarked), the liners stay, the new
+//                snippet goes on A3 where it was drawn, and overset liners
+//                are reported.
+//   4. reopen    Saved and reopened, the new snippet's marks are still there.
+
+const ID = require('indesign');
+const { app, SaveOptions, MeasurementUnits } = ID;
+const { storage } = require('uxp');
+
+const ARGS_KEY = 'wvnews.check-change-snippet.args';
+const RESULT_KEY = 'wvnews.check-change-snippet.result';
+const SPREAD_KEY = 'wvnews.spread';
+const FOLIO_KEY = 'wvnews.spread.folio';
+const binary = storage.formats.binary;
+const list = (c) => { if (Array.isArray(c)) return c; const o = []; for (let i = 0; i < c.length; i++) o.push(c.item(i)); return o; };
+const r3 = (n) => Math.round(n * 1000) / 1000;
+
+const report = { started: new Date().toISOString(), steps: [], failures: [] };
+const opened = [];
+function fail(what) { report.failures.push(what); }
+async function step(name, fn) {
+  const t = Date.now();
+  try { const v = await fn(); report.steps.push({ name, ms: Date.now() - t }); return v; }
+  catch (e) { report.steps.push({ name, ms: Date.now() - t, error: String(e && e.message || e) }); fail(`${name}: ${e && e.message || e}`); return null; }
+}
+async function entryAt(path) { return storage.localFileSystem.getEntryWithUrl(`file://${path}`); }
+async function close(d) {
+  const i = opened.indexOf(d);
+  if (i !== -1) opened.splice(i, 1);
+  try { if (d && d.isValid) d.close(SaveOptions.NO); } catch { /* already closed */ }
+}
+
+// Where `items` sit relative to `page`, in inches: [top, left, bottom, right].
+function offsetOn(doc, page, items) {
+  const vp = doc.viewPreferences;
+  vp.horizontalMeasurementUnits = MeasurementUnits.INCHES;
+  vp.verticalMeasurementUnits = MeasurementUnits.INCHES;
+  const pb = page.bounds;
+  let t = Infinity, l = Infinity, b = -Infinity, r = -Infinity;
+  for (const it of items) {
+    const g = it.geometricBounds;
+    t = Math.min(t, g[0]); l = Math.min(l, g[1]); b = Math.max(b, g[2]); r = Math.max(r, g[3]);
+  }
+  return [r3(t - pb[0]), r3(l - pb[1]), r3(b - pb[0]), r3(r - pb[1])];
+}
+const marked = (page, value) => list(page.pageItems).filter((it) => it.extractLabel('wvnews.snippet') === value);
+const same = (a, b) => a.length === b.length && a.every((n, i) => Math.abs(n - b[i]) < 0.01);
+
+async function main(args) {
+  // The snippet download reads the file instead: patched before indesign.js
+  // takes its copy of the function.
+  const api = require('../plugin/wvnews-print/api.js');
+  api.downloadSnippetBinary = async (snip) => (await entryAt(snip.path)).read({ format: binary });
+  const id = require('../plugin/wvnews-print/indesign.js');
+  const out = await entryAt(args.outDir);
+  const tpl = await entryAt(args.template);
+  const wheels = { id: 'check-wheels', name: 'YBB wheels banner', path: args.wheels };
+  const merch = { id: 'check-merch', name: 'YBB merchandise banner', path: args.merch };
+  const openTemplate = () => { const d = app.open(tpl, !!args.windows); opened.push(d); return d; };
+  const withPages = (d, n) => {
+    while (d.pages.length < n) d.pages.add();
+    while (d.pages.length > n) d.pages.item(d.pages.length - 1).remove();
+    return d;
+  };
+
+  // 1. Baseline.
+  const base = await step('baseline: one page, as a build places it', async () => {
+    const d = withPages(openTemplate(), 1);
+    try {
+      report.facingPages = d.documentPreferences.facingPages;
+      const ok = await id.placeSnippetIntoActiveDoc(d, args.wheels, wheels);
+      if (!ok) throw new Error('the snippet did not land');
+      const page = d.pages.item(0);
+      const items = marked(page, 'check-wheels');
+      if (!items.length) fail('baseline: no piece is marked as the snippet');
+      report.baseline = offsetOn(d, page, items);
+      return report.baseline;
+    } finally { await close(d); }
+  });
+  if (!base) return;
+
+  // 2 and 3 in one document labelled as a whole edition.
+  const folios = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'];
+  const d = withPages(openTemplate(), folios.length);
+  d.insertLabel(SPREAD_KEY, JSON.stringify({ editionId: 'CHECK_YBB', key: 'A1-A6', kind: 'edition', folios }));
+  list(d.pages).forEach((p, i) => p.insertLabel(FOLIO_KEY, folios[i]));
+  const pageOf = (f) => d.pages.item(folios.indexOf(f));
+  report.spreads = list(d.spreads).map((sp) => list(sp.pages).map((p) => p.extractLabel(FOLIO_KEY)).join('|'));
+
+  await step('run: the snippet lands on the page asked for', async () => {
+    report.run = {};
+    for (const f of ['A2', 'A3', 'A6', 'A5', 'A1']) {
+      const page = pageOf(f);
+      const ok = await id.placeSnippetIntoActiveDoc(d, args.wheels, wheels, page);
+      const mine = marked(page, 'check-wheels');
+      const anywhere = list(d.allPageItems).filter((it) => it.extractLabel('wvnews.snippet') === 'check-wheels');
+      const at = mine.length ? offsetOn(d, page, mine) : null;
+      report.run[f] = { ok, onPage: mine.length, inDocument: anywhere.length, at };
+      if (!ok || !mine.length || mine.length !== anywhere.length) fail(`run ${f}: ${mine.length} of ${anywhere.length} pieces on the page`);
+      else if (!same(at, base)) fail(`run ${f}: at ${at}, baseline ${base}`);
+      for (const it of anywhere) it.remove();
+    }
+  });
+
+  const change = await step('change: A3 from merchandise to wheels', async () => {
+    const page = pageOf('A3');
+    if (!(await id.placeSnippetIntoActiveDoc(d, args.merch, merch, page))) throw new Error('the old snippet did not land');
+    const vp = d.viewPreferences;
+    vp.horizontalMeasurementUnits = MeasurementUnits.INCHES;
+    vp.verticalMeasurementUnits = MeasurementUnits.INCHES;
+    const pb = page.bounds;
+    // A box of the old snippet the build filled with a story.
+    const story = page.textFrames.add({ geometricBounds: [pb[0] + 4, pb[1] + 0.5, pb[0] + 6, pb[1] + 4] });
+    story.label = 'story1';
+    story.contents = 'A story the build placed.';
+    story.insertLabel('wvnews.snippet', 'check-merch');
+    // The liners, too many for their box.
+    const liners = page.textFrames.add({ geometricBounds: [pb[0] + 6.5, pb[1] + 0.5, pb[0] + 7, pb[1] + 4] });
+    liners.label = 'classified-body';
+    liners.contents = new Array(80).join('A listing that runs on. ');
+    const r = await id.changeSnippetOnPage({ editionId: 'CHECK_YBB', folio: 'A3', snippet: wheels });
+    report.change = r;
+    const now = marked(page, 'check-wheels');
+    report.changeAt = now.length ? offsetOn(d, page, now) : null;
+    if (marked(page, 'check-merch').length) fail('change: a piece of the old snippet is still marked on A3');
+    if (!r.removed) fail('change: nothing of the old snippet came off');
+    if (JSON.stringify(r.kept) !== JSON.stringify(['story1'])) fail(`change: kept ${JSON.stringify(r.kept)}`);
+    if (!story.isValid || story.extractLabel('wvnews.snippet') !== '') fail('change: the filled box was taken off or is still marked');
+    if (!liners.isValid) fail('change: the liners were taken off');
+    if (!now.length || !same(report.changeAt, base)) fail(`change: the new snippet is at ${report.changeAt}, baseline ${base}`);
+    if (!r.placed) fail('change: the new snippet did not land');
+    if (r.unmarked) fail('change: the page read as unmarked');
+    if (!r.overset) fail('change: overset liners not reported');
+    return r;
+  });
+
+  await step('reopen: the marks are saved with the page', async () => {
+    if (!change) throw new Error('nothing to reopen');
+    const f = await out.createFile('check-change-snippet.indd', { overwrite: true });
+    await d.save(f);
+    await close(d);
+    const again = app.open(await out.getEntry('check-change-snippet.indd'), false);
+    opened.push(again);
+    try {
+      const page = list(again.pages).find((p) => p.extractLabel(FOLIO_KEY) === 'A3');
+      report.reopened = marked(page, 'check-wheels').length;
+      if (!report.reopened) fail('reopen: no marked piece of the new snippet on A3');
+    } finally { await close(again); }
+  });
+  await close(d);
+}
+
+await (async () => {
+  let args = null;
+  try {
+    args = JSON.parse(app.extractLabel(ARGS_KEY) || 'null');
+    if (!args) throw new Error(`no arguments in the app label ${ARGS_KEY}`);
+    await main(args);
+  } catch (e) {
+    fail(`fatal: ${e && e.stack || e}`);
+  } finally {
+    for (const d of opened.slice()) await close(d);
+    report.finished = new Date().toISOString();
+    report.ok = report.failures.length === 0;
+    let where = '';
+    try {
+      if (args) {
+        const o = await entryAt(args.outDir);
+        const f = await o.createFile('report-change-snippet.json', { overwrite: true });
+        await f.write(JSON.stringify(report, null, 1));
+        where = f.nativePath;
+      }
+    } catch (e) { report.failures.push(`report not written: ${e}`); }
+    app.insertLabel(RESULT_KEY, JSON.stringify({ ok: report.ok, failures: report.failures.slice(0, 20), steps: report.steps, report: where }));
+  }
+})();
