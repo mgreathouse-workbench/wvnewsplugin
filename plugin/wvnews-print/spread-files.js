@@ -327,6 +327,13 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
   // Stories whose frames sit on more than one page (or a page and the
   // pasteboard). The liner story is cut when `cutLiners` is set; any other is
   // refused (decisions 5 and 15).
+  //
+  // A refused story says where it is, so the designer can find it in a
+  // document of 16 pages (Krista, 2026-12-21: "A story runs across a page
+  // edge in the A1–A16 document" and nothing to say which):
+  //   { text: its first words, pages: its pages in thread order, '' for the
+  //     pasteboard, unlabelled: when it is otherwise the liners, the pages
+  //     whose liner box has no classified-body label }
   function storiesAcross(doc, cutLiners) {
     const threadsAcross = [];
     const liners = [];
@@ -336,8 +343,12 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
       if (frames.length < 2) continue;
       const places = frames.map((f) => { const p = parentPageOf(f); return p ? folioOfPage(p) : ''; });
       if (new Set(places).size < 2) continue;
-      if (cutLiners && frames.every(isLinerFrame) && places.every(Boolean)) liners.push({ story, frames, places });
-      else threadsAcross.push(excerpt(story.contents));
+      const labelled = frames.map(isLinerFrame);
+      if (cutLiners && labelled.every(Boolean) && places.every(Boolean)) { liners.push({ story, frames, places }); continue; }
+      const unlabelled = cutLiners && labelled.some(Boolean)
+        ? [...new Set(places.filter((f, i) => !labelled[i]))]
+        : [];
+      threadsAcross.push({ text: excerpt(story.contents), pages: [...new Set(places)], unlabelled });
     }
     return { threadsAcross, liners };
   }
@@ -564,7 +575,8 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
     }));
   }
 
-  // → { threadsAcross, gutterItems, liners: { overset, doubled, continued, overflowed? }, pages: { [folio]: ArrayBuffer } }
+  // → { threadsAcross: [{ text, pages, unlabelled }] (storiesAcross), gutterItems,
+  //     liners: { overset, doubled, continued, overflowed? }, pages: { [folio]: ArrayBuffer } }
   async function splitSpread({ editionId, key, fileName, doc, pages, folios, cutLiners }) {
     const folder = await tempFolder();
     const all = pages.map((p) => p.folio);
@@ -642,7 +654,9 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
     }
   }
 
-  return { assembleSpread, splitSpread };
+  // storiesAcross is for the InDesign checks (dev/), which run it on a
+  // document they make: the plugin itself calls it only through splitSpread.
+  return { assembleSpread, splitSpread, storiesAcross };
 }
 
 module.exports = { spreadFiles, nearestFolio, sameLayout, layoutText, excerpt, FOLIO_KEY, PB_KEY, SPREAD_KEY };

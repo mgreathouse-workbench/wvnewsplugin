@@ -500,7 +500,7 @@ function createPages(ctx) {
   //     rebuilds each page named in `folios` inside its own file, saves over
   //     that file and returns the bytes. A retry splits into a file an earlier
   //     split already wrote, so the page is replaced whole each time.
-  //     → { threadsAcross: [excerpt], gutterItems: [name],
+  //     → { threadsAcross: [{ text, pages, unlabelled }], gutterItems: [name],
   //         liners: { overset: listings, doubled: [folio], continued: [folio],
   //                   overflowed: [folio] },
   //         pages: { [folio]: ArrayBuffer } }
@@ -719,9 +719,8 @@ function createPages(ctx) {
       throw fail(pair
         ? `A story runs across the gutter between ${sp.folios[0]} and ${sp.folios[1]}, and a page file cannot hold that. `
           + `Unthread it, then check in again. ${nothingSent}`
-        : `A story runs across a page edge in ${spreadName(sp)}, and only the liners can be cut there. `
-          + `Unthread it, then check in again. ${nothingSent}`,
-      split.threadsAcross.map((t) => `“${t}…”`));
+        : `${threadedAcrossSaid(split.threadsAcross, spreadName(sp))} ${nothingSent}`,
+      split.threadsAcross.map(threadedStoryLine));
     }
     if (liners.overset) {
       throw fail(`${fmt.plural(liners.overset, 'liner listing')} ${liners.overset > 1 ? 'do' : 'does'} not fit in the liner frames, `
@@ -1277,4 +1276,56 @@ function snippetChangeLines(folio, was, now, r, warnings) {
   return lines;
 }
 
-module.exports = { createPages, planPagesWith, snippetChangeLines };
+// ── Stories threaded across a page edge (check-in of a run document) ──
+//
+// splitSpread refuses a story threaded from one page to another, except the
+// liners, and says where each one is: { text, pages, unlabelled }. Krista,
+// 2026-12-21, in a 16-page YBB: the message named no page, and the story was
+// the liners themselves, run through boxes without the classified-body label.
+
+const LINER_LABEL = 'classified-body';
+
+function listOfPlaces(folios) {
+  const named = (folios || []).map((f) => (f ? String(f) : 'the pasteboard'));
+  return named.length < 2 ? (named[0] || '') : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
+}
+
+// An entry from a splitSpread older than the pages it names: just its text.
+const asThreadedStory = (s) => (typeof s === 'string' ? { text: s, pages: [], unlabelled: [] } : (s || {}));
+
+// The refusal, for the run document named `docName`, without "Nothing was
+// uploaded".
+function threadedAcrossSaid(stories, docName) {
+  const all = (stories || []).map(asThreadedStory);
+  const liners = all.filter((s) => (s.unlabelled || []).length);
+  const others = all.filter((s) => !(s.unlabelled || []).length);
+  const said = [];
+  if (liners.length) {
+    const where = [...new Set(liners.flatMap((s) => s.unlabelled))];
+    const many = where.length > 1;
+    said.push(`The liners run through ${many ? 'boxes' : 'a box'} on ${listOfPlaces(where)} with no ${LINER_LABEL} label, `
+      + `so they cannot be cut at ${many ? 'those pages' : 'that page'}. Select ${many ? 'each' : 'it'}, `
+      + `type ${LINER_LABEL} in Window → Utilities → Script Label, then check in again.`);
+  }
+  if (others.length === 1 && (others[0].pages || []).length) {
+    said.push(`A story is threaded across ${listOfPlaces(others[0].pages)} in ${docName}, and only the liners can be cut at a page edge. `
+      + 'Unthread it, then check in again.');
+  } else if (others.length) {
+    const where = [...new Set(others.flatMap((s) => s.pages || []))];
+    said.push(`${others.length > 1 ? `${others.length} stories are` : 'A story is'} threaded across page edges in ${docName}`
+      + `${where.length ? ` (on ${listOfPlaces(where)})` : ''}, and only the liners can be cut there. `
+      + `Unthread ${others.length > 1 ? 'them' : 'it'}, then check in again.`);
+  }
+  return said.join(' ');
+}
+
+// One line of the details for a refused story: its first words and where.
+function threadedStoryLine(s) {
+  const story = asThreadedStory(s);
+  const notes = [];
+  if ((story.pages || []).length) notes.push(listOfPlaces(story.pages));
+  if ((story.unlabelled || []).length) notes.push(`no ${LINER_LABEL} label on ${listOfPlaces(story.unlabelled)}`);
+  return `“${story.text || ''}…”${notes.length ? ` (${notes.join('; ')})` : ''}`;
+}
+
+module.exports = { createPages, planPagesWith, snippetChangeLines, threadedAcrossSaid, threadedStoryLine };
