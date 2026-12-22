@@ -895,6 +895,93 @@ function createPages(ctx) {
     });
   }
 
+  // ── Changing a page's snippet ─────────────────────────────────────
+  //
+  // Michael, 2026-12-21: "once someone starts building, pages may need to be
+  // changed". In YBB which page Wheels starts on depends on the liners. Page
+  // layout on the website still assigns snippets as it always has; this
+  // changes the same page plan from a page's row in the panel.
+  //
+  // Picking a snippet asks first (snippetChange, which the row's callout
+  // shows). Then, when the page is open here and yours, the old snippet comes
+  // off the page and the new one goes on (indesign.js changeSnippetOnPage);
+  // either way the page plan on the website is saved. The page goes first: if
+  // the save fails, picking the same snippet again changes the page again,
+  // which comes to the same thing, and saves.
+
+  // Whether `folio` is held by this panel and open in InDesign, alone or in
+  // a spread or a whole-edition document.
+  function openHere(editionId, folio) {
+    if (!recordFor(editionId, folio)) return false;
+    try { return !!id.openPageFor(editionId, folio); } catch { return false; }
+  }
+
+  function pickSnippet(snippetId, folio) {
+    const ed = store.state.edition;
+    if (!ed) return;
+    const page = (ed.pages || []).find((p) => p.folio === folio);
+    if (!page) return;
+    const to = snippetId || '';
+    if (to === (page.snippetId || '')) { store.set({ snippetChange: null }); return; }
+    store.set({ snippetChange: { folio, snippetId: to, onPage: openHere(ed.id, folio) } });
+  }
+  function cancelSnippet() { store.set({ snippetChange: null }); }
+
+  function changeSnippet() {
+    const pending = store.state.snippetChange;
+    store.set({ snippetChange: null });
+    if (!pending) return undefined;
+    const { folio } = pending;
+    const to = pending.snippetId || null;
+    return run(`Changing ${folio}'s snippet`, async ({ progress }) => {
+      const ed = await ctx.editions.refreshCurrent();
+      if (!ed) throw fail('Choose an edition first.');
+      const page = (ed.pages || []).find((p) => p.folio === folio);
+      if (!page) throw fail(`${folio} is not a page of ${ed.id}.`);
+      const byId = store.state.snippetsById || {};
+      const snip = to ? byId[to] : null;
+      if (to && !snip) throw fail('That snippet is no longer in the library. Refresh and pick again.');
+      const nameOf = (sid) => (!sid ? 'no snippet' : (byId[sid] ? byId[sid].name : 'a snippet missing from the library'));
+      const was = nameOf(page.snippetId);
+      const now = nameOf(to);
+
+      const lines = [];
+      const warnings = [];
+      let changed = null;
+      if (openHere(ed.id, folio)) {
+        progress(snip ? `placing ${snip.name} on ${folio}` : `taking the snippet off ${folio}`);
+        changed = await id.changeSnippetOnPage({ editionId: ed.id, folio, snippet: snip });
+        lines.push(...snippetChangeLines(folio, was, now, changed, warnings));
+      }
+
+      progress('saving the page plan');
+      try {
+        await api.updateEdition(ed.id, { pages: planPagesWith(ed.pages, folio, to) });
+      } catch (err) {
+        throw fail(changed
+          ? `${folio} has ${now} in InDesign, but the page plan on the website still says ${was}: ${err.message} Pick ${now} again to save it.`
+          : `${folio}'s snippet was not changed: ${err.message}`, lines.join('\n'));
+      }
+      await ctx.editions.refreshCurrent();
+      lines.push('Saved to the page plan, so page layout on the website shows it too.');
+
+      if (!changed) {
+        const file = (store.state.pageFiles || {})[folio];
+        const built = !!(file && Number(file.currentVersion) > 0);
+        const text = built
+          ? `${folio}'s snippet is now ${now} in the page plan. ${folio} is not open here, so the page itself still has ${was}: open ${folio} and change it there, or Rebuild ${folio}, which replaces anything done on it by hand.`
+          : `${folio}'s snippet is now ${now}. It builds with it.`;
+        return { kind: built ? 'warning' : 'success', text, details: lines.join('\n') };
+      }
+      const said = warnings.length ? ` ${fmt.plural(warnings.length, 'thing')} to check: see Details.` : '';
+      return {
+        kind: warnings.length ? 'warning' : 'success',
+        text: `${folio} now has ${now}.${said}`,
+        details: lines.join('\n'),
+      };
+    });
+  }
+
   // Rebuilding an edition that is already built replaces every page on the
   // website and discards manual edits, so it asks first.
   function requestBuild() {
@@ -1155,8 +1242,39 @@ function createPages(ctx) {
     held, heldFor, recordFor, spreadsFor, refreshFiles, refreshOpenDocs,
     open, show, reopen, ensureFront, checkin, checkinAll, openSpread, openEdition, checkinSpread,
     rebuild, requestBuild, cancelBuild, build, refreshPlacedAds,
+    pickSnippet, cancelSnippet, changeSnippet,
     setAutoCheckin, setSpreadsBeta, resume, stopTimers, sweep, heartbeat,
   };
 }
 
-module.exports = { createPages };
+// The pages as the plan saves them, with `folio` given `snippetId`. Every
+// page goes: the website gives a page left out of a snippet-only save no
+// snippet at all (api/print/editions/[id] PATCH).
+function planPagesWith(pages, folio, snippetId) {
+  return (pages || []).map((p) => ({
+    folio: p.folio,
+    snippetId: p.folio === folio ? (snippetId || null) : (p.snippetId || null),
+  }));
+}
+
+// What Details says after a snippet changed on a page, the lines that need a
+// look pushed to `warnings` too. `r` is changeSnippetOnPage's result.
+function snippetChangeLines(folio, was, now, r, warnings) {
+  const lines = [];
+  const warn = (line) => { warnings.push(line); lines.push(`   ! ${line}`); };
+  if (r.removed) lines.push(`Took ${r.removed === 1 ? '1 piece' : `${r.removed} pieces`} of ${was} off ${folio}.`);
+  if (r.kept.length) {
+    warn(`Left ${r.kept.join(', ')} on ${folio}: ${r.kept.length === 1 ? 'it holds' : 'they hold'} a story, photo or ad. Move or delete ${r.kept.length === 1 ? 'it' : 'them'} by hand.`);
+  }
+  if (r.unmarked && was !== 'no snippet') {
+    warn(`${folio} was built before the plugin marked snippet pieces, so ${was} is still on it. Delete it by hand.`);
+  }
+  if (now !== 'no snippet') {
+    if (r.placed) lines.push(`Placed ${now} on ${folio}, where it was drawn.`);
+    else warn(`SNIPPET FAILED TO LAND — ${now} downloaded but nothing appeared on ${folio}.`);
+  }
+  if (r.overset) warn('The classifieds now run past their last box. Add a box on a later page, then place them again.');
+  return lines;
+}
+
+module.exports = { createPages, planPagesWith, snippetChangeLines };

@@ -3935,16 +3935,24 @@ function stampFolio(doc, folio, edition, diag) {
 // if the unit isn't recognized — newspaper templates are inches-native.
 const PLACEMENT_TO_INCHES = { in: 1, pt: 1 / 72, mm: 1 / 25.4, pc: 1 / 6 };
 
-async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
+// `targetPage` is the page to place on; a build leaves it out and gets its
+// one page. Change Snippet names a page of a spread or of YBB opened whole.
+async function placeSnippetIntoActiveDoc(doc, tempPath, snippet, targetPage = null) {
   const id = host();
-  const page = doc.pages.item(0);
+  const page = targetPage || doc.pages.item(0);
   const spread = (() => { try { return page.parent; } catch { return null; } })();
+  // In a document of several pages the snippet may land on another spread
+  // than the target's, so the new items are looked for in the whole
+  // document. A page file keeps to its page and spread, as it always has.
+  let manyPages = false;
+  try { manyPages = doc.pages.length > 1; } catch { /* one */ }
+  const containers = manyPages ? [doc] : [page, spread];
 
   // Snapshot existing item IDs across page + spread so we can pick out
   // the newly-placed items by id-diff after the place call lands.
   const snapshotIds = () => {
     const ids = new Set();
-    for (const container of [page, spread]) {
+    for (const container of containers) {
       if (!container) continue;
       try {
         const items = container.allPageItems;
@@ -4051,7 +4059,7 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
   // (what is inside a group moves with it, so moving both moves it twice).
   const newItems = () => {
     const found = new Map();
-    for (const container of [page, spread]) {
+    for (const container of containers) {
       if (!container) continue;
       try {
         const items = container.allPageItems;
@@ -4124,7 +4132,10 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
         attempts[i]();
         if (await pollLanded(1500)) {
           console.log(`[wvnews-print] placed snippet via attempt ${i + 1}`);
-          try { recentreIfPageWidthOff(); } catch (e) {
+          // In a document of several pages moveOntoPage (below) does this:
+          // there the snippet may sit on another spread than `page`, whose
+          // coordinates this check would misread.
+          try { if (!manyPages) recentreIfPageWidthOff(); } catch (e) {
             console.warn('[wvnews-print] snippet re-centre check failed:', e?.message || e);
           }
           landed = true;
@@ -4152,6 +4163,16 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
     console.error('[wvnews-print] doc.place failed all attempts:', lastErr?.message || lastErr);
     return false;
   }
+
+  // Onto the target page, if it landed on another (a page of a spread or of
+  // a whole edition), and marked as this snippet's, so Change Snippet can
+  // tell its pieces from everything else on the page.
+  if (manyPages) {
+    try { moveOntoPage(doc, newItems(), page); } catch (e) {
+      console.warn('[wvnews-print] could not move the snippet onto its page:', e?.message || e);
+    }
+  }
+  markSnippetPieces(newItems(), snippet);
 
   // Position the newly-placed items per the snippet's `placement`
   // metadata, if set. Collect new items via id-diff, compute their
@@ -4352,6 +4373,223 @@ async function placeSnippetIntoActiveDoc(doc, tempPath, snippet) {
     console.warn('[wvnews-print] placement failed:', e?.message || e);
   }
   return true;
+}
+
+// ── Changing a page's snippet after it is built ──────────────────────
+//
+// Michael, 2026-12-21: "For something like the YBB, you have no idea which
+// page Wheels will start on because of the difference in liners. It would be
+// best to be able to change them once you've placed liners." Page layout on
+// the website keeps assigning snippets as it does; the plugin can now change
+// one on a page that is open, which page layout cannot reach.
+//
+// Every piece a snippet placement puts down is marked with the snippet's id
+// (SNIPPET_KEY), so the pieces can be told from everything else on the page.
+// Pages built by 0.4.3 and older have no marks.
+const SNIPPET_KEY = 'wvnews.snippet';
+
+function markSnippetPieces(items, snippet) {
+  const v = String((snippet && snippet.id) || 'snippet');
+  for (const it of items || []) {
+    try { it.insertLabel(SNIPPET_KEY, v); } catch { /* an item that takes no label */ }
+  }
+}
+
+// An item from a `pageItems` collection as what it is. UXP hands those out
+// as a generic PageItem, whose label reads but whose text and picture do not:
+// a box holding a story looked empty, and came off (InDesign 2025,
+// 2026-12-21). getElements() gives the TextFrame, Rectangle or Group.
+function concrete(it) {
+  try { const real = it.getElements()[0]; if (real) return real; } catch { /* already itself */ }
+  return it;
+}
+
+// The marked snippet pieces on `page`, outermost only (a group's pieces go
+// with it).
+function snippetPiecesOn(page) {
+  return asList(page.pageItems).map(concrete).filter((it) => {
+    try { return !!it.extractLabel(SNIPPET_KEY); } catch { return false; }
+  });
+}
+
+// A box's label: where the build looks for "story1", "image1",
+// "advertisement1"… The item's name is not read here, though storyFrameKeyOf
+// reads it for story boxes: our YBB banners are named after themselves.
+function boxLabelOf(it) {
+  for (const read of [() => it.label, () => it.extractLabel('Label')]) {
+    try { const v = String(read() || ''); if (v) return v; } catch { /* none */ }
+  }
+  return '';
+}
+
+// Whether a snippet piece has been filled since it was placed: a labelled box
+// (a story, headline, photo, caption or ad box) that holds text or a picture,
+// or a group with one. Every snippet in the library ships those boxes empty
+// and its own art and type unlabelled (all 20 new ones checked, 2026-12-21),
+// so a labelled box with something in it was filled by the build or by hand.
+function holdsPlacedContent(it) {
+  if (classOf(it) === 'Group') {
+    let inner = [];
+    try { inner = asList(it.pageItems).map(concrete); } catch { /* empty */ }
+    return inner.some(holdsPlacedContent);
+  }
+  if (!boxLabelOf(it)) return false;
+  try { if (it.parentStory && it.parentStory.characters.length > 0) return true; } catch { /* not text */ }
+  try { if (it.allGraphics && it.allGraphics.length > 0) return true; } catch { /* no picture */ }
+  return false;
+}
+
+// Which of a page's old snippet pieces come off: those not filled. Michael
+// chose this on 2026-12-21: "Take it off, keep filled boxes". `filled` is
+// holdsPlacedContent, or a stand-in in the tests. → { remove, keep }
+function splitSnippetPieces(pieces, filled = holdsPlacedContent) {
+  const remove = [];
+  const keep = [];
+  for (const it of pieces || []) (filled(it) ? keep : remove).push(it);
+  return { remove, keep };
+}
+
+// The open page for a folio: a page of a run document (a spread, or a whole
+// edition) that holds it, else its own page file. → { doc, page, run } or
+// null. Documents are matched by name only: fullName is a Promise in some
+// UXP builds.
+function openPageFor(editionId, folio) {
+  const id = host();
+  const fileName = cloudPageTempName(editionId, folio);
+  let docs = [];
+  try { docs = asList(id.app.documents); } catch { /* none open */ }
+  for (const d of docs) {
+    const run = runOf(d);
+    if (run) {
+      if (run.editionId !== editionId || !run.folios.includes(folio)) continue;
+      const page = asList(d.pages).find((p) => folioOn(d, p, run) === folio);
+      if (page) return { doc: d, page, run };
+      continue;
+    }
+    let name = '';
+    try { name = String(d.name || ''); } catch { /* unsaved */ }
+    if (name === fileName) return { doc: d, page: d.pages.item(0), run: null };
+  }
+  return null;
+}
+
+// [top, left, bottom, right] around `items`, in the document's units.
+function itemsBox(items) {
+  let t = Infinity, l = Infinity, b = -Infinity, r = -Infinity;
+  for (const it of items) {
+    try {
+      const g = it.geometricBounds;
+      t = Math.min(t, g[0]); l = Math.min(l, g[1]); b = Math.max(b, g[2]); r = Math.max(r, g[3]);
+    } catch { /* gone */ }
+  }
+  return isFinite(t) ? [t, l, b, r] : null;
+}
+
+// Move a snippet just placed in a document of several pages onto `page`,
+// keeping where it sits on the page it landed on. It lands where its file
+// says, which need not be the page asked for. One on the pasteboard a page
+// width left of its spread's first page was drawn on a left-hand page (see
+// recentreIfPageWidthOff); one anywhere else off the pages is left alone.
+// Works in spread coordinates, the ruler origin put back after.
+// → whether the snippet is on `page`.
+function moveOntoPage(doc, items, page) {
+  if (!items || !items.length) return false;
+  const id = host();
+  const vp = doc.viewPreferences;
+  let origin = null;
+  try {
+    origin = vp.rulerOrigin;
+    vp.rulerOrigin = id.RulerOrigin.SPREAD_ORIGIN;
+  } catch { origin = null; }
+  try {
+    const box = itemsBox(items);
+    if (!box) return false;
+    let from = null;
+    for (const it of items) { from = pageOfItem(it); if (from) break; }
+    let ref;
+    if (from) {
+      const fb = from.bounds;
+      ref = [fb[0], fb[1]];
+    } else {
+      let first = null;
+      try { first = items[0].parent.pages.item(0); } catch { /* not on a spread */ }
+      if (!first) return false;
+      const fb = first.bounds;
+      const w = fb[3] - fb[1];
+      const off = fb[1] - box[1];
+      if (!(off > w * 0.5 && off < w * 1.5)) return false;
+      ref = [fb[0], fb[1] - w];
+    }
+    if (from && sameItem(from, page)) return true;
+    const rel = [box[0] - ref[0], box[1] - ref[1]];
+    let otherSpread = true;
+    try { otherSpread = items[0].parent.id !== page.parent.id; } catch { /* assume so */ }
+    if (otherSpread) for (const it of items) it.move(page);
+    const now = itemsBox(items);
+    const tb = page.bounds;
+    const dx = tb[1] + rel[1] - now[1];
+    const dy = tb[0] + rel[0] - now[0];
+    if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) for (const it of items) it.move(undefined, [dx, dy]);
+    return true;
+  } finally {
+    if (origin != null) { try { vp.rulerOrigin = origin; } catch { /* left as spread */ } }
+  }
+}
+
+// Whether the classifieds' story runs past its last box in `doc`.
+function linersOverset(doc) {
+  for (const f of asList(doc.textFrames)) {
+    let label = '';
+    try { label = String(f.label || ''); } catch { /* none */ }
+    if (label !== LINER_FRAME_LABEL) continue;
+    try { if (f.parentStory.overflows) return true; } catch { /* gone */ }
+  }
+  return false;
+}
+
+// Change the snippet on a page open in InDesign: a page file, a page of a
+// spread, or a page of YBB opened whole. The old snippet's marked pieces come
+// off, except a filled box, which stays where it is and is named; the new
+// snippet goes where it was drawn, on this page. Liners, ads and anything
+// else on the page are not touched. `snippet` null takes the old one off and
+// puts nothing down.
+// → { removed, kept: ['story1', …], unmarked, placed, overset }
+//   unmarked  the page has no marked pieces: built by 0.4.3 or older, so its
+//             old snippet, if it has one, is still on it.
+//   overset   the classifieds now run past their last box (a banner pushes
+//             the listings down).
+async function changeSnippetOnPage({ editionId, folio, snippet }) {
+  const found = openPageFor(editionId, folio);
+  if (!found) throw new Error(`${folio} is not open in InDesign.`);
+  const { doc, page } = found;
+
+  // The download first: if it fails, nothing on the page has changed.
+  let tempPath = null;
+  if (snippet) {
+    const buf = await downloadSnippetBinary(snippet);
+    tempPath = await writeTemp(`${snippet.id}.idms`, buf);
+  }
+
+  const pieces = snippetPiecesOn(page);
+  const { remove, keep } = splitSnippetPieces(pieces);
+  let removed = 0;
+  for (const it of remove) {
+    try { it.remove(); removed++; } catch (e) {
+      console.warn('[wvnews-print] change snippet: a piece would not come off:', e?.message || e);
+    }
+  }
+  const kept = keep.map((it) => boxLabelOf(it) || 'a filled group');
+  // Kept boxes are no longer the snippet's: the next change leaves them be.
+  for (const it of keep) { try { it.insertLabel(SNIPPET_KEY, ''); } catch { /* unmarked */ } }
+
+  let placed = true;
+  if (tempPath) {
+    abortPlaceGun();
+    placed = await placeSnippetIntoActiveDoc(doc, tempPath, snippet, page);
+  }
+  console.log(`[wvnews-print] change snippet on ${folio}: removed ${removed}, kept ${kept.length}, `
+    + `placed ${snippet ? (snippet.name || snippet.id) : '(none)'}=${placed}`);
+  return { removed, kept, unmarked: !pieces.length, placed, overset: linersOverset(doc) };
 }
 
 // ── Content-asset placement ──────────────────────────────────────
@@ -6645,8 +6883,9 @@ module.exports = {
   openDownloadedPage, reopenPageFile, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
   assembleSpread, splitSpread,
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
+  changeSnippetOnPage, openPageFor,
   uiBrightness, groupStoryBlock, frameToJumpFrom,
   liveAreaOrigin, adSlotBounds, placeAdSlotsForPage,
   placeClassifiedSection, setFeaturedBorder,
-  anchorInlines, frameColumnWidthPt, runLinerChain, dropEmptyDrawn, linerBoxBounds, captureOverflow, previousBreak, fillJumpLanding, jumpSlug, placeStoryAsset, planBuildRun, jumpRunNotes, placeSnippetIntoActiveDoc, stampFolio, // for their tests
+  anchorInlines, frameColumnWidthPt, runLinerChain, dropEmptyDrawn, linerBoxBounds, captureOverflow, previousBreak, fillJumpLanding, jumpSlug, placeStoryAsset, planBuildRun, jumpRunNotes, placeSnippetIntoActiveDoc, stampFolio, splitSnippetPieces, holdsPlacedContent, markSnippetPieces, SNIPPET_KEY, // for their tests
 };
