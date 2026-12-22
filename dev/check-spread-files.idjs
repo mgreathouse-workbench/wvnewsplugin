@@ -527,7 +527,7 @@ async function runLiners({ out, folios, runName, runBytes, splitAll, judgeAll, p
   const cut = await step('run: cut and split', () => splitAll());
   if (cut) {
     report.cutSplit = { threadsAcross: cut.threadsAcross, liners: cut.liners, gutterItems: cut.gutterItems, pages: Object.keys(cut.pages) };
-    if (cut.threadsAcross.length) fail(`the liner story was refused: ${cut.threadsAcross}`);
+    if (cut.threadsAcross.length) fail(`the liner story was refused: ${JSON.stringify(cut.threadsAcross)}`);
     // The run document on disk is untouched: the cut happens in a copy.
     if (!sameBytes(flowedBytes, await readFile(out, runName))) fail('the split changed the run document');
     const after = {};
@@ -574,7 +574,16 @@ async function runLiners({ out, folios, runName, runBytes, splitAll, judgeAll, p
     const t1 = a.textFrames.add({ geometricBounds: [ab[0] + 20, ab[1] + 20, ab[0] + 60, ab[1] + 200] });
     const t2 = b.textFrames.add({ geometricBounds: [bb[0] + 20, bb[1] + 20, bb[0] + 60, bb[1] + 200] });
     t1.nextTextFrame = t2; t1.parentStory.contents = 'Garage sale Saturday, threaded from the front to the back page.';
-  }, (res) => res.threadsAcross.length === 1 && res.threadsAcross[0].indexOf('Garage sale') === 0);
+  }, (res) => res.threadsAcross.length === 1 && res.threadsAcross[0].text.indexOf('Garage sale') === 0
+    && JSON.stringify(res.threadsAcross[0].pages) === JSON.stringify([folios[0], folios[folios.length - 1]])
+    && !res.threadsAcross[0].unlabelled.length);
+  // The liners through a box without the liner label (Krista, 2026-12-21):
+  // refused, and the page of that box named.
+  await refusal('unlabelled', (d) => {
+    const t = list(pageFor(d, linerPages[2]).textFrames).find((x) => x.label === LINER);
+    t.label = '';
+  }, (res) => res.threadsAcross.length === 1 && JSON.stringify(res.threadsAcross[0].unlabelled) === JSON.stringify([linerPages[2]])
+    && res.threadsAcross[0].pages.includes(linerPages[2]));
 }
 
 // ── The plugin's own placement on the run document (step 4) ──
@@ -748,7 +757,7 @@ async function placeCase({ out, folios, key, runName, runBytes, splitAll, judgeA
   const cut = await step('place: cut and split', () => splitAll());
   if (!cut) return;
   report.placeCut = { threadsAcross: cut.threadsAcross, liners: cut.liners, pages: Object.keys(cut.pages) };
-  if (cut.threadsAcross.length) fail(`the placed liner story was refused: ${cut.threadsAcross}`);
+  if (cut.threadsAcross.length) fail(`the placed liner story was refused: ${JSON.stringify(cut.threadsAcross)}`);
   const after = {};
   for (const f of folios) {
     const d = openHidden(await out.getEntry(pageName(f)));

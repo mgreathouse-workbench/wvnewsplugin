@@ -593,11 +593,29 @@ test('liners that need more room once cut refuse check-in, naming the page', asy
   assert.equal(pages.recordFor(YBB, 'A1').spread, 'A1-A12');
 });
 
-test('any other story across a page edge is still refused', async (t) => {
-  const { pages } = await withEdition(t, { hooks: { split: () => ({ threadsAcross: ['Garage sale Saturday'], pages: {} }) } });
+test('any other story across a page edge is still refused, naming its pages', async (t) => {
+  const { pages, calls } = await withEdition(t, {
+    hooks: { split: () => ({ threadsAcross: [{ text: 'Garage sale Saturday', pages: ['A1', 'A12'], unlabelled: [] }], pages: {} }) },
+  });
   await assert.rejects(pages.checkinSpread('A1'), (e) => {
-    assert.match(e.message, /A story runs across a page edge in the A1–A12 document, and only the liners can be cut there\..*Nothing was uploaded\./);
-    assert.match(e.details, /Garage sale Saturday/);
+    assert.equal(e.message, 'A story is threaded across A1 and A12 in the A1–A12 document, and only the liners can be cut at a page edge. '
+      + 'Unthread it, then check in again. Nothing was uploaded.');
+    assert.equal(e.details, '“Garage sale Saturday…” (A1 and A12)');
+    return true;
+  });
+  assert.equal(calls.length, 1, 'nothing was uploaded');
+});
+
+// Krista, 2026-12-21, 16-page YBB: liners run through boxes she had not
+// labelled, and the message named no page.
+test('liners through a box without the liner label name that page and say how to label it', async (t) => {
+  const { pages } = await withEdition(t, {
+    hooks: { split: () => ({ threadsAcross: [{ text: 'AUTOS FOR SALE', pages: ['A2', 'A3', 'A4', 'A5'], unlabelled: ['A3', 'A5'] }], pages: {} }) },
+  });
+  await assert.rejects(pages.checkinSpread('A1'), (e) => {
+    assert.equal(e.message, 'The liners run through boxes on A3 and A5 with no classified-body label, so they cannot be cut at those pages. '
+      + 'Select each, type classified-body in Window → Utilities → Script Label, then check in again. Nothing was uploaded.');
+    assert.equal(e.details, '“AUTOS FOR SALE…” (A2, A3, A4 and A5; no classified-body label on A3 and A5)');
     return true;
   });
 });
@@ -785,4 +803,26 @@ test('a build with failures still leads with the warnings', async (t) => {
     assert.deepEqual(err.details.split('\n'), [`! A3: ${HEAD}`, '', '✓ A3 v6', '✗ A4 — locked by Brian']);
     return true;
   });
+});
+
+test('the page-edge refusal: several stories, the pasteboard, and an older split', () => {
+  const { threadedAcrossSaid, threadedStoryLine } = require('../plugin/wvnews-print/features/pages.js');
+  const doc = 'the A1–A16 document';
+  assert.equal(threadedAcrossSaid([
+    { text: 'Garage sale', pages: ['A1', ''], unlabelled: [] },
+    { text: 'Council', pages: ['A7', 'A8'], unlabelled: [] },
+  ], doc), '2 stories are threaded across page edges in the A1–A16 document (on A1, the pasteboard, A7 and A8), '
+    + 'and only the liners can be cut there. Unthread them, then check in again.');
+  assert.equal(threadedAcrossSaid([
+    { text: 'AUTOS', pages: ['A2', 'A3'], unlabelled: ['A3'] },
+    { text: 'Garage sale', pages: ['A1', ''], unlabelled: [] },
+  ], doc), 'The liners run through a box on A3 with no classified-body label, so they cannot be cut at that page. '
+    + 'Select it, type classified-body in Window → Utilities → Script Label, then check in again. '
+    + 'A story is threaded across A1 and the pasteboard in the A1–A16 document, and only the liners can be cut at a page edge. '
+    + 'Unthread it, then check in again.');
+  // A split that gives only the text still refuses, in general words.
+  assert.equal(threadedAcrossSaid(['Garage sale'], doc),
+    'A story is threaded across page edges in the A1–A16 document, and only the liners can be cut there. Unthread it, then check in again.');
+  assert.equal(threadedStoryLine('Garage sale'), '“Garage sale…”');
+  assert.equal(threadedStoryLine({ text: 'Garage sale', pages: ['A1', ''], unlabelled: [] }), '“Garage sale…” (A1 and the pasteboard)');
 });
