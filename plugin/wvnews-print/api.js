@@ -335,9 +335,56 @@ async function heartbeatPage({ editionId, folio }) {
 // Upload an .indd binary as a new version. `bytes` is an ArrayBuffer
 // read from the local temp file we downloaded into. Server bumps
 // currentVersion + clears the lock (unless keepLock=true).
+// A page file bigger than this goes straight to Cloud Storage. Every request
+// to the website goes through Vercel, which refuses a body over 4.5 MB with
+// HTTP 413 whatever the website allows: A3 of the Dec 24 YBB, with its
+// banners and liner photos, could not be checked in (2026-12-21). The website
+// signs an upload URL for the page (upload-url), the file is PUT there, and
+// check-in names it instead of carrying it. Smaller pages go as they always
+// have, in the check-in request.
+const DIRECT_UPLOAD_OVER_BYTES = 4 * 1024 * 1024;
+
+const pagePath = (editionId, folio) =>
+  `/api/print/editions/${encodeURIComponent(editionId)}/pages/${encodeURIComponent(folio)}`;
+
+// Check in through Storage. → the check-in response, or null when the
+// website has no upload-url yet (an older deployment), so the caller can
+// send the file the old way.
+async function checkinViaStorage({ editionId, folio, bytes, note, keepLock }) {
+  let slot;
+  try {
+    slot = await call(`${pagePath(editionId, folio)}/upload-url`, { method: 'POST', body: JSON.stringify({}) });
+  } catch (err) {
+    if ([404, 405, 501].includes(err.statusCode)) return null;
+    throw err;
+  }
+  if (!slot || !slot.uploadUrl || !slot.storagePath || !isAllowedBinaryUrl(slot.uploadUrl)) {
+    throw new Error('The website did not give a usable upload address for the page file.');
+  }
+  const res = await fetch(slot.uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': slot.contentType || 'application/octet-stream' },
+    body: bytes,
+  });
+  if (!res.ok) {
+    const err = new Error(`The upload of ${folio} to cloud storage failed: HTTP ${res.status}`);
+    err.statusCode = res.status;
+    throw err;
+  }
+  return await call(`${pagePath(editionId, folio)}/checkin`, {
+    method: 'POST',
+    body: JSON.stringify({ storagePath: slot.storagePath, note, keepLock }),
+  });
+}
+
 async function checkinPage({ editionId, folio, bytes, note = '', keepLock = false }) {
   if (!editionId || !folio || !bytes) {
     throw new Error('checkinPage: editionId + folio + bytes required');
+  }
+  const size = Number(bytes.byteLength != null ? bytes.byteLength : bytes.length) || 0;
+  if (size > DIRECT_UPLOAD_OVER_BYTES) {
+    const done = await checkinViaStorage({ editionId, folio, bytes, note, keepLock });
+    if (done) return done;
   }
   const token = await getAccessToken();
   if (!token) throw new Error('Not signed in');
@@ -354,7 +401,10 @@ async function checkinPage({ editionId, folio, bytes, note = '', keepLock = fals
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* keep null */ }
   if (!res.ok) {
-    const err = new Error((data && data.error) || `HTTP ${res.status}`);
+    const tooBig = res.status === 413 && !(data && data.error);
+    const err = new Error(tooBig
+      ? `${folio} is ${(size / 1048576).toFixed(1)} MB, more than the website takes in one request (4.5 MB). Nothing of ${folio} was saved.`
+      : (data && data.error) || `HTTP ${res.status}`);
     err.statusCode = res.status;
     err.lock = data?.lock || null;
     throw err;
