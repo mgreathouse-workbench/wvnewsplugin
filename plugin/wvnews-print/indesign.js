@@ -1819,8 +1819,8 @@ async function placePhotoInSelection(photo, story) {
           try { frame.fit(id.FitOptions.PROPORTIONALLY); } catch {}
           const caption = frameNamed(itemsOnPage(pc), 'captionFrame');
           if (caption) {
-            const text = [photo.caption, photo.credit ? `— ${photo.credit}` : ''].filter(Boolean).join(' ');
-            await flowIntoFrame(caption, 'caption', text, null, null, story);
+            caption.parentStory.contents = '';   // an earlier photo's words
+            flowCaptionCredit(activeDocument(), caption, photo.caption, photo.credit, null);
           }
           resolve({
             documentName: pc.fileName,
@@ -1843,7 +1843,7 @@ async function placePhotoInSelection(photo, story) {
 //
 //    ┌──────────────┐  ← bounding rect (user-drawn)
 //    │  photo       │  ← photoFrame
-//    │  cutline     │  ← captionFrame    (IMU, then the credit in IMR)
+//    │  cutline     │  ← captionFrame    (the credit in IMR, then IMU)
 //    │  headline    │  ← headlineFrame   (HD HDB Head Bold)   ┐ bodyFrame starts
 //    │  deck        │  ← deckFrame       (HDS)                │ at the headline's
 //    │  byline      │  ← in bodyFrame    (BY1, then BY2)      │ top and flows
@@ -4968,13 +4968,13 @@ function setFieldText(doc, frame, value) {
   return ok;
 }
 
-// Blox-style combined cutline + credit in one box: the cutline as the
-// first paragraph (IMU style), the credit as the second (IMR style).
+// The credit and cutline in one box: the credit first (IMR style), on the line
+// right under the photo, then the cutline (IMU style).
 function flowCaptionCredit(doc, frame, caption, credit, styleMap) {
   if (!frame || !frame.parentStory) return;
   const parts = [];
-  if (caption) parts.push({ text: storyFieldText('caption', caption), key: 'caption' });
   if (credit)  parts.push({ text: storyFieldText('credit', credit),  key: 'credit' });
+  if (caption) parts.push({ text: storyFieldText('caption', caption), key: 'caption' });
   if (!parts.length) return;
   try {
     frame.parentStory.contents = '';

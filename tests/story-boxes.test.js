@@ -132,11 +132,11 @@ test('byline styles need no style map: the name in BY1, the title in BY2', () =>
   assert.deepEqual(styles(created.body), ['BY1 Byline 1', 'BY2 Byline 2', 'BCJ Body Copy Justified', 'BCJ Body Copy Justified']);
 });
 
-test('the cutline and credit share a box, with old Blox\'s wraps and none at the sides', () => {
+test('the credit tops the cutline in one box, with old Blox\'s wraps and none at the sides', () => {
   const { page, doc } = setUp();
   const { created } = id.layoutStoryBoxes(doc, page, [100, 0, 900, 501], { ...STORY, photo: PHOTO }, null);
-  assert.equal(created.caption.parentStory.contents, 'The bridge.\rStaff photo');
-  assert.deepEqual(styles(created.caption), ['IMU Image Cutline Caption', 'IMR Image Credit']);
+  assert.equal(created.caption.parentStory.contents, 'Staff photo\rThe bridge.');
+  assert.deepEqual(styles(created.caption), ['IMR Image Credit', 'IMU Image Cutline Caption']);
   assert.equal(page.items.some((f) => f.label === 'creditFrame'), false);
   assert.deepEqual([wrap(created.photo), wrap(created.caption), wrap(created.headline)], [[0, 0, 3, 0], [0, 0, 12, 0], [0, 0, 0, 0]]);
   assert.deepEqual(STORY_WRAP.photo, [0, 0, 3, 0]);
@@ -222,7 +222,7 @@ test('in a block, the byline leads the body and is not the name under the mug', 
   assert.match(body.parentStory.contents, /^By Jamie Reed\rStaff Reporter\rThe commission met Tuesday\.\r/);
   assert.deepEqual(styles(body).slice(0, 2), ['BY1 Byline 1', 'BY2 Byline 2']);
   assert.equal(name.parentStory.contents, '');
-  assert.equal(cap.parentStory.contents, 'The bridge.\rStaff photo');
+  assert.equal(cap.parentStory.contents, 'Staff photo\rThe bridge.');
 });
 
 test('a block\'s headline box fits its headline, and what is under it follows', () => {
