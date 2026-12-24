@@ -71,6 +71,7 @@ const required = [
   // degraded plugin — it is a plugin that throws on startup. Checked here
   // because the zip takes the whole tree and would happily ship without them.
   'page-geometry.js',
+  'story-boxes.js',
   'color-placement.js',
   'classified-presentation.js',
   'liner-type-spec.js',

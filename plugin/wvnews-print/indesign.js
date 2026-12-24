@@ -31,6 +31,7 @@ const { headerSlugFor, orderCategories } = require('./classified-categories.js')
 // Michael 2026-12-17: the master a page gets, by the most specific match.
 const { OPENER_MASTER_NAME, INSIDE_MASTER_NAME, chooseMaster } = require('./master-pick.js');
 const { dateFill } = require('./dateline-fill.js');
+const { STORY_WRAP, columnsForWidth, photoHeight, pageColumns, largestOpenBox } = require('./story-boxes.js');
 const { spreadFiles, nearestFolio, FOLIO_KEY, PB_KEY, SPREAD_KEY } = require('./spread-files.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
@@ -1840,16 +1841,12 @@ async function placePhotoInSelection(photo, story) {
 // each region inside those bounds and creates labeled sub-frames:
 //
 //    ┌──────────────┐  ← bounding rect (user-drawn)
-//    │  headline    │  ← headlineFrame   (HD HDB Head Bold)
-//    │  deck        │  ← deckFrame       (HDS Head Subheadline)
-//    │  byline      │  ← bylineFrame     (BY1 + DatelineLeft)
-//    │  ┌────────┐  │
-//    │  │ photo  │  │  ← photoFrame      (image)
-//    │  └────────┘  │
-//    │  caption     │  ← captionFrame    (IMU + IMR)
-//    │  body...     │  ← bodyFrame       (BCJ Body Copy Justified)
-//    │  body...     │
-//    │  body...     │
+//    │  photo       │  ← photoFrame
+//    │  cutline     │  ← captionFrame    (IMU, then the credit in IMR)
+//    │  headline    │  ← headlineFrame   (HD HDB Head Bold)   ┐ bodyFrame starts
+//    │  deck        │  ← deckFrame       (HDS)                │ at the headline's
+//    │  byline      │  ← in bodyFrame    (BY1, then BY2)      │ top and flows
+//    │  body...     │  ← bodyFrame       (BCJ)                ┘ around it
 //    └──────────────┘
 //
 // Then it flows the story's content into each labeled frame and
@@ -1902,226 +1899,8 @@ async function placeStoryIntoSelectedFrame(story, styleMap) {
           }
           console.log('[wvnews-print] target page:', page.name);
 
-          // Region heights (points). Each is the height we reserve for
-          // that region — frames auto-size to fit their text but we use
-          // these as starting sizes so the layout looks right.
-          const GAP = 4;
-          const headlineH = Math.max(60, Math.min(120, width * 0.18));  // scales with column width
-          const deckH     = story.deck ? 28 : 0;
-          // Byline lives INSIDE the body story (no standalone frame).
-          // The byline string is split on commas so "By Jamie Reed,
-          // Staff Reporter" becomes two paragraphs that flow at the
-          // top of the body column, styled BY1 then BY2 (then BY2 for
-          // any additional paragraphs).
-          const bylineText = splitBylineByCommas(story.byline);
-          const bylineParaCount = bylineText ? bylineText.split('\r').length : 0;
-          const hasPhoto  = !!(story.photo && story.photo.url);
-          const captionH  = hasPhoto && story.photo.caption ? 24 : 0;
-          const creditH   = hasPhoto && story.photo.credit  ? 14 : 0;
-          // Photo: frame sized to the photo's actual aspect ratio so
-          // the image fills it edge-to-edge with no letterboxing.
-          // Cap the height at 50% of the bounding box so very tall
-          // portraits don't dominate the layout. If we don't know the
-          // photo's dimensions, fall back to a 4:3-ish default.
-          let photoH = 0;
-          if (hasPhoto) {
-            const photoW = Number(story.photo.width)  || 0;
-            const photoNativeH = Number(story.photo.height) || 0;
-            if (photoW > 0 && photoNativeH > 0) {
-              const aspect = photoNativeH / photoW;        // height / width
-              photoH = Math.min(width * aspect, height * 0.5);
-            } else {
-              photoH = Math.min(width * 0.66, height * 0.5);
-            }
-          }
-
-          // Compute the body's available height (the residual). Note:
-          // bylineH is NOT subtracted — the byline frame is positioned
-          // on TOP of the body frame (overlapping its top region) and
-          // body text wraps around it (text wrap is applied to every
-          // frame the plugin creates). So body takes the full residual.
-          const fixedH = headlineH + deckH + photoH + captionH + creditH;
-          const gapCount = [headlineH, deckH, photoH, captionH, creditH].filter(h => h > 0).length;
-          const totalGaps = GAP * gapCount;
-          const bodyH = Math.max(50, height - fixedH - totalGaps);
-
-          if (bodyH < 50) {
-            console.warn('[wvnews-print] body region is very short:', bodyH);
-          }
-
-          // Walk top→bottom, place each region. Track the next available y.
-          let y = by1;
-          const created = {};
-
-          function makeTextFrame(label, h, contents, opts = {}) {
-            if (h <= 0) return null;
-            const tf = page.textFrames.add({
-              geometricBounds: [y, bx1, y + h, bx2],
-              label,
-            });
-            if (contents != null && contents !== '') {
-              tf.parentStory.contents = storyFieldText(label.replace('Frame', ''), contents);
-            }
-            applyTextWrap(tf);
-            y += h + (opts.noGapAfter ? 0 : GAP);
-            return tf;
-          }
-          function makeImageFrame(label, h, opts = {}) {
-            if (h <= 0) return null;
-            // Use a rectangle for the image holder — InDesign places
-            // images into rectangles or text frames; rectangle is the
-            // more conventional photo container.
-            const rect = page.rectangles.add({
-              geometricBounds: [y, bx1, y + h, bx2],
-              label,
-            });
-            applyTextWrap(rect);
-            y += h + (opts.noGapAfter ? 0 : GAP);
-            return rect;
-          }
-
-          // Photo group at the TOP of the stack — image, then credit
-          // flush against its bottom edge, then caption. Photo + credit
-          // are visually attached (no gap between them); caption sits
-          // below the credit with a standard gap.
-          created.photo    = makeImageFrame('photoFrame', photoH,
-            { noGapAfter: creditH > 0 || captionH > 0 ? true : false });
-          created.credit   = makeTextFrame('creditFrame',  creditH,
-            story.photo?.credit  || '', { noGapAfter: captionH > 0 ? false : false });
-          created.caption  = makeTextFrame('captionFrame', captionH,
-            story.photo?.caption || '');
-          // Headline + deck below the photo group.
-          created.headline = makeTextFrame('headlineFrame', headlineH, story.headline || '');
-          created.deck     = makeTextFrame('deckFrame',     deckH,     story.deck || '');
-          // Bottom inset spacing for headline (.1875 in = 13.5 pt) and
-          // deck (.125 in = 9 pt). Ruler is forced to points up-stream,
-          // so we set in points. insetSpacing is [top, left, bottom, right].
-          try {
-            if (created.headline) {
-              created.headline.textFramePreferences.insetSpacing = [0, 0, 13.5, 0];
-            }
-            if (created.deck) {
-              created.deck.textFramePreferences.insetSpacing = [0, 0, 9, 0];
-            }
-          } catch (e) {
-            console.warn('[wvnews-print] could not set headline/deck inset spacing:', e);
-          }
-          // (Byline lives inside the body story now — see body composition
-          // below. No standalone byline frame.)
-          // Body takes the rest of the bounding box. If there's a
-          // dateline, it goes in as the first paragraph (styled
-          // DatelineLeft); the body content follows.
-          //
-          // Column count auto-scales with the body frame's width.
-          // Threshold ladder (130pt ≈ 1.8" per column):
-          //   < 130pt   → 1 column
-          //   130–259   → 2 columns
-          //   260–389   → 3
-          //   390–519   → 4
-          //   520–649   → 5
-          //   …
-          const targetColWidthPt = 130;
-          const bodyColCount = Math.max(1, Math.floor(width / targetColWidthPt) + 1);
-          let bodyFrame = null;
-          if (bodyH > 0) {
-            bodyFrame = page.textFrames.add({
-              geometricBounds: [y, bx1, by2, bx2],
-              label: 'bodyFrame',
-            });
-            applyTextWrap(bodyFrame);
-            try {
-              const pref = bodyFrame.textFramePreferences;
-              pref.textColumnCount = bodyColCount;
-              pref.textColumnGutter = 9; // 9pt = ~0.125", standard newspaper gutter
-              console.log('[wvnews-print] body frame columns:', bodyColCount,
-                '(width', width.toFixed(0) + 'pt ÷', targetColWidthPt + 'pt target)');
-            } catch (e) {
-              console.warn('[wvnews-print] could not set body columns:', e);
-            }
-            const bodyText = story.bodyText || story.bodyHtml || '';
-            // Compose body story top-to-bottom:
-            //   [byline paragraphs (1 or more)]   ← BY1 then BY2 then BY2…
-            //   [body paragraphs]                 ← BCJ Body Copy Justified
-            //
-            // No structured dateline paragraph is inserted. If the body
-            // text already starts with an inline dateline prefix (e.g.
-            // "CHARLESTON — In a unanimous vote…"), we leave it in
-            // place — that's part of the body copy, not a separate
-            // element.
-            const parts = [];
-            if (bylineText) parts.push(bylineText);
-            parts.push(storyFieldText('body', bodyText));
-            bodyFrame.parentStory.contents = parts.join('\r');
-          }
-          created.body = bodyFrame;
-
-          // Apply paragraph styles to each labeled frame.
-          function applyStyle(frame, styleKey) {
-            if (!frame || !frame.parentStory) return;
-            const styleName = styleMap?.paragraph?.[styleKey];
-            if (!styleName) return;
-            try {
-              const style = doc.paragraphStyles.itemByName(styleName);
-              if (!style || !style.isValid) {
-                console.warn('[wvnews-print] paragraph style not found:', styleName);
-                return;
-              }
-              for (let i = 0; i < frame.parentStory.paragraphs.length; i++) {
-                frame.parentStory.paragraphs.item(i).applyParagraphStyle(style, true);
-              }
-            } catch (e) {
-              console.warn('[wvnews-print] could not apply', styleName, e);
-            }
-          }
-          applyStyle(created.headline, 'headline');
-          applyStyle(created.deck,     'deck');
-          applyStyle(created.caption,  'caption');
-          applyStyle(created.credit,   'credit');
-          // Body gets BCJ applied to every paragraph first — then we
-          // override the byline paragraphs (BY1/BY2) and dateline
-          // paragraph (DatelineLeft) in place.
-          applyStyle(created.body,     'body');
-
-          // Body paragraph layout (top → bottom):
-          //   [0 .. bylineParaCount-1]      → BY1 (para 0) / BY2 (rest)
-          //   [bylineParaCount  ..       ]  → BCJ Body Copy Justified (already applied)
-          if (created.body && bylineParaCount > 0) {
-            const paras = created.body.parentStory.paragraphs;
-            const by1Name = styleMap?.paragraph?.byline;
-            const by2Name = styleMap?.paragraph?.byline2;
-            try {
-              if (by1Name && paras.length > 0) {
-                const s = doc.paragraphStyles.itemByName(by1Name);
-                if (s && s.isValid) paras.item(0).applyParagraphStyle(s, true);
-              }
-              if (bylineParaCount > 1 && by2Name) {
-                const s = doc.paragraphStyles.itemByName(by2Name);
-                if (s && s.isValid) {
-                  for (let i = 1; i < bylineParaCount && i < paras.length; i++) {
-                    paras.item(i).applyParagraphStyle(s, true);
-                  }
-                }
-              }
-            } catch (e) { console.warn('[wvnews-print] body paragraph styling failed:', e); }
-          }
-
-          // Place the photo via signed URL if we have one. We use
-          // FILL_PROPORTIONALLY so the image fills the frame edge-to-edge
-          // and crops anything outside. Since the frame's aspect ratio
-          // is already sized to match the photo (when dimensions are
-          // known), there's typically nothing to crop — but if the
-          // 50%-height cap kicked in, this prevents letterboxing.
-          if (created.photo && story.photo && story.photo.url) {
-            try {
-              const buf = await fetchBinary(story.photo.url);
-              const ext = (story.photo.url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
-              const tempPath = await writeTemp(`${story.id || 'story'}-photo.${ext}`, buf);
-              created.photo.place(tempPath);
-              try { created.photo.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch {}
-            } catch (e) {
-              console.warn('[wvnews-print] photo placement failed:', e);
-            }
-          }
+          const { created, warnings } = layoutStoryBoxes(doc, page, bb, story, styleMap);
+          await placeStoryPhoto(created.photo, story);
 
           // Remove the original bounding rectangle (it was just a hint).
           try { bounds.remove(); } catch (e) {
@@ -2156,6 +1935,7 @@ async function placeStoryIntoSelectedFrame(story, styleMap) {
             documentName: pc.fileName,
             page: pc.folio,
             framesBound,
+            warnings,
           });
         } catch (e) {
           console.error('[wvnews-print] story package build error:', e);
@@ -2167,6 +1947,265 @@ async function placeStoryIntoSelectedFrame(story, styleMap) {
       `WVNews Print: build story package`,
     );
   });
+}
+
+// ── The story builder ─────────────────────────────────────────────────
+//
+// One story, drawn as finished boxes inside a rectangle. Drawing a box on the
+// Budget tab and Build's `story-N` boxes both use it, so a story looks the
+// same however it got on the page (DESIGN-story-placement.md).
+
+const DEFAULT_STYLES = {
+  headline: 'HD HDB Head Bold', deck: 'HDS Head Subheadline',
+  byline: 'BY1 Byline 1', byline2: 'BY2 Byline 2', body: 'BCJ Body Copy Justified',
+  caption: 'IMU Image Cutline Caption', credit: 'IMR Image Credit', jumpOut: 'JTL Jump Turnline',
+};
+
+// The paragraph style for a part of a story, or null when the document has
+// none by that name. A second byline line with no style of its own takes the
+// first line's; a lead-in paragraph takes the body's.
+function storyStyle(doc, styleMap, key) {
+  const name = (styleMap && styleMap.paragraph && styleMap.paragraph[key]) || DEFAULT_STYLES[key];
+  if (name) {
+    try { const st = doc.paragraphStyles.itemByName(name); if (st && st.isValid) return st; } catch { /* none */ }
+  }
+  if (key === 'byline2') return storyStyle(doc, styleMap, 'byline');
+  if (key === 'bodyFirst') return storyStyle(doc, styleMap, 'body');
+  return null;
+}
+
+// Style a text's paragraphs, one key each, from the first one on.
+function styleStoryParagraphs(doc, text, keys, styleMap) {
+  const styles = {};
+  const paras = text.paragraphs;
+  for (let i = 0; i < keys.length && i < paras.length; i++) {
+    const key = keys[i];
+    if (!key) continue;
+    if (!(key in styles)) styles[key] = storyStyle(doc, styleMap, key);
+    if (!styles[key]) continue;
+    try { paras.item(i).applyParagraphStyle(styles[key], true); } catch { /* the words still print */ }
+  }
+}
+
+// A byline's paragraphs: the name (BY1), then the title and anything else (BY2).
+function bylineRegions(byline) {
+  return splitBylineByCommas(byline).split('\r').filter(Boolean)
+    .map((text, i) => ({ text, key: i ? 'byline2' : 'byline' }));
+}
+
+// Run `fn` with the document measuring in points, then put its rulers back.
+function withPoints(doc, fn) {
+  const id = host();
+  let vp = null, h = null, v = null;
+  try {
+    vp = doc.viewPreferences;
+    h = vp.horizontalMeasurementUnits; v = vp.verticalMeasurementUnits;
+    vp.horizontalMeasurementUnits = id.MeasurementUnits.POINTS;
+    vp.verticalMeasurementUnits = id.MeasurementUnits.POINTS;
+  } catch { /* measured as it is */ }
+  try { return fn(); } finally {
+    try { if (vp) { vp.horizontalMeasurementUnits = h; vp.verticalMeasurementUnits = v; } } catch { /* best-effort */ }
+  }
+}
+
+// Make a text frame as deep as its text, and no deeper than `maxBottom`. The
+// automatic sizing is switched off again, so the box can be resized by hand.
+function fitTextHeight(frame, maxBottom = Infinity) {
+  const id = host();
+  try {
+    const tfp = frame.textFramePreferences;
+    tfp.autoSizingReferencePoint = id.AutoSizingReferenceEnum.TOP_CENTER_POINT;
+    tfp.autoSizingType = id.AutoSizingTypeEnum.HEIGHT_ONLY;
+    try { frame.parentStory.recompose(); } catch { /* composed on read */ }
+    const gb = Array.from(frame.geometricBounds);
+    tfp.autoSizingType = id.AutoSizingTypeEnum.OFF;
+    frame.geometricBounds = [gb[0], gb[1], Math.min(gb[2], maxBottom), gb[3]];
+  } catch (e) { console.warn('[wvnews-print] could not fit a box to its text:', e?.message || e); }
+  return frame.geometricBounds[2];
+}
+
+// InDesign shows none of a headline whose word is wider than its box, however
+// deep the box. Step the type down until the word fits. Returns the sizes in
+// points, or null when the size was left alone.
+function fitWidestWord(frame, maxBottom) {
+  const text = frame.parentStory;
+  if (!storyOverset(text) || frame.geometricBounds[2] >= maxBottom - 0.5) return null;
+  const from = Number(text.pointSize);
+  const set = Number(text.leading);
+  const leading = set > 0 && set < 1000 ? set : 0;   // automatic leading reads as an enum
+  if (!from) return null;
+  for (let to = Math.ceil(from) - 1; to >= 18; to--) {
+    text.pointSize = to;
+    if (leading) text.leading = (leading * to) / from;
+    fitTextHeight(frame, maxBottom);
+    if (!storyOverset(text)) return { from, to };
+  }
+  text.pointSize = from;
+  if (leading) text.leading = leading;
+  fitTextHeight(frame, maxBottom);
+  return null;
+}
+
+// A text frame's inset as [top, left, bottom, right]; one number means all four.
+function insetsOf(frame) {
+  let v = 0;
+  try { v = frame.textFramePreferences.insetSpacing; } catch { /* none */ }
+  if (typeof v === 'number') return [v, v, v, v];
+  const a = Array.from(v || []);
+  return a.length === 4 ? a.map((n) => Number(n) || 0) : Array(4).fill(Number(a[0]) || 0);
+}
+
+// Whether a frame prints something of its own: a border or a background.
+function hasPaint(it) {
+  const inked = (swatch) => { try { return !!swatch && !!swatch.name && swatch.name !== 'None'; } catch { return false; } };
+  try { if (Number(it.strokeWeight) > 0 && inked(it.strokeColor)) return true; } catch { /* no stroke */ }
+  try { return inked(it.fillColor); } catch { return false; }
+}
+
+// Body text flows around the boxes on top of it, and pushes nothing itself:
+// with a wrap of its own it would push the headline's words out of their box.
+function bodyTakesWrap(frame) {
+  try { frame.textWrapPreferences.textWrapMode = host().TextWrapModes.NONE; } catch { /* none to take off */ }
+  try { frame.textFramePreferences.ignoreWrap = false; } catch { /* as it was */ }
+}
+
+const PACKAGE_LABELS = {
+  kicker: 'kickerFrame', headline: 'headlineFrame', deck: 'deckFrame',
+  photo: 'photoFrame', caption: 'captionFrame', body: 'bodyFrame',
+};
+
+// Draw a story's boxes inside `bounds` (points) and fill in their text. The
+// photo goes in after, with placeStoryPhoto: it has to be downloaded.
+//   bounds          may be null with opts.bodyFrame: that frame's own
+//   opts.labels     script labels by part
+//   opts.bodyFrame  a frame to use as the body instead of drawing one. With a
+//                   border or background it keeps its size, and the other
+//                   boxes sit inside it.
+//   opts.photo      false when the photo has a box of its own on the page
+//   opts.kicker, opts.dateline, opts.leadIn   Build's extras
+//   opts.columns    (frame) => sets the body's columns
+//   opts.where      the page, for the warnings
+// → { created: { photo, caption, kicker, headline, deck, body }, warnings }
+function layoutStoryBoxes(doc, page, bounds, story, styleMap, opts = {}) {
+  return withPoints(doc, () => {
+    const labels = opts.labels || PACKAGE_LABELS;
+    const where = opts.where || 'this page';
+    const created = {};
+    const drawn = [];
+    const warnings = [];
+    let [top, left, bottom, right] = Array.from(bounds || opts.bodyFrame.geometricBounds);
+    const boxed = !!opts.bodyFrame && hasPaint(opts.bodyFrame);
+    const outer = [top, left, bottom, right];
+    if (opts.bodyFrame) {
+      const [it, il, ib, ir] = insetsOf(opts.bodyFrame);
+      top += it; left += il; bottom -= ib; right -= ir;
+    }
+    const width = right - left;
+    const height = bottom - top;
+    let y = top;
+
+    const place = (kind, key, box) => {
+      const frame = page[kind].add({ geometricBounds: box, label: labels[key] });
+      drawn.push(frame);
+      created[key] = frame;
+      if (opts.bodyFrame) { try { frame.itemLayer = opts.bodyFrame.itemLayer; } catch { /* the active layer */ } }
+      return frame;
+    };
+    // A box of type at `y`, as deep as its words. Moves `y` to its foot.
+    const textBox = (key, value, insetBelow = 0) => {
+      const frame = place('textFrames', key, [y, left, Math.min(bottom, y + 60), right]);
+      if (insetBelow) { try { frame.textFramePreferences.insetSpacing = [0, 0, insetBelow, 0]; } catch { /* none */ } }
+      if (key === 'caption') {
+        flowCaptionCredit(doc, frame, story.photo.caption, story.photo.credit, styleMap);
+      } else {
+        frame.parentStory.contents = storyFieldText(key, value);
+        styleStoryParagraphs(doc, frame.parentStory, [key], styleMap);
+      }
+      y = fitTextHeight(frame, bottom);
+      applyTextWrap(frame, STORY_WRAP[key]);
+      return frame;
+    };
+
+    try {
+      const photo = opts.photo === false ? null : story.photo;
+      if (photo && photo.url) {
+        const h = photoHeight(photo, width, height);
+        applyTextWrap(place('rectangles', 'photo', [y, left, y + h, right]), STORY_WRAP.photo);
+        y += h + STORY_WRAP.photo[2];
+        if (photo.caption || photo.credit) { textBox('caption'); y += STORY_WRAP.caption[2]; }
+      }
+      if (opts.kicker && story.kicker) textBox('kicker', story.kicker);
+
+      // The body starts level with the headline, whose wrap moves the text
+      // down. Drawn before the headline, so the headline is on top to click.
+      let body = opts.bodyFrame;
+      if (!body) body = place('textFrames', 'body', [y, left, bottom, right]);
+      else if (!boxed) body.geometricBounds = [Math.min(y, outer[2] - 1), outer[1], outer[2], outer[3]];
+      created.body = body;
+      bodyTakesWrap(body);
+
+      if (story.headline) {
+        const head = textBox('headline', story.headline, 13.5);
+        const size = fitWidestWord(head, bottom);
+        if (size) {
+          y = head.geometricBounds[2];
+          warnings.push(`HEADLINE MADE SMALLER — "${firstWords(story.headline)}" on ${where} is ${size.to} pt, not ${size.from}, `
+            + 'because its longest word is wider than the box.');
+        }
+        const { shown, total } = shownLength(head.parentStory, head);
+        if (shown < total) {
+          warnings.push(`HEADLINE CUT OFF — "${firstWords(story.headline)}" shows ${shown} of ${total} characters `
+            + `in its box on ${where}. Shorten it, or make the story's box wider.`);
+        }
+      }
+      if (story.deck) textBox('deck', story.deck, 9);
+
+      if (opts.columns) opts.columns(body);
+      else {
+        try {
+          body.textFramePreferences.textColumnCount = columnsForWidth(width);
+          body.textFramePreferences.textColumnGutter = 9;
+        } catch (e) { console.warn('[wvnews-print] could not set body columns:', e); }
+      }
+      const regions = bylineRegions(story.byline);
+      if (opts.dateline && story.dateline) regions.push({ text: storyFieldText('dateline', story.dateline), key: 'dateline' });
+      storyParagraphs(story.bodyText || story.bodyHtml || story.body).forEach((text, i) => {
+        regions.push({ text, key: i === 0 && opts.leadIn ? 'bodyFirst' : 'body' });
+      });
+      body.parentStory.contents = '';
+      body.parentStory.contents = regions.map((r) => r.text).join('\r');
+      styleStoryParagraphs(doc, body.parentStory, regions.map((r) => r.key), styleMap);
+      const { shown, total } = shownLength(body.parentStory, body);
+      if (total && !shown) {
+        warnings.push(`STORY NOT SHOWING — "${firstWords(story.headline)}" shows none of its ${total} characters `
+          + `on ${where}. Its headline and photo fill the box: make the box deeper or wider.`);
+      }
+      return { created, warnings };
+    } catch (e) {
+      // Leave nothing half-built behind.
+      for (const f of drawn) { try { f.remove(); } catch { /* gone */ } }
+      if (opts.bodyFrame) { try { opts.bodyFrame.geometricBounds = outer; } catch { /* as it is */ } }
+      throw e;
+    }
+  });
+}
+
+// Whether a snippet's story box can be built out into separate boxes. One too
+// small for them, or threaded to another, takes the story as one run of text.
+function storyFitsBoxes(doc, frame) {
+  try { if (asList(frame.parentStory.textContainers).length > 1) return false; } catch { /* one frame */ }
+  return withPoints(doc, () => {
+    const [top, left, bottom, right] = Array.from(frame.geometricBounds);
+    return right - left >= 60 && bottom - top >= 100;
+  });
+}
+
+// Download a story's photo into its box, filling it edge to edge.
+async function placeStoryPhoto(frame, story) {
+  if (!frame || !story.photo || !story.photo.url) return false;
+  const ok = await placeUrlIntoFrame(frame, story.photo.url, `${story.id || 'story'}-photo`);
+  if (ok) { try { frame.fit(host().FitOptions.FILL_PROPORTIONALLY); } catch { /* as placed */ } }
+  return ok;
 }
 
 // Blox-style combined flow: build the entire story into one stream
@@ -2199,7 +2238,7 @@ async function flowCombinedStoryStream(frame, story, styleMap, opts = {}) {
     if (story.headline)  add(story.headline,  'headline');
     if (story.deck)      add(story.deck,      'deck');
   }
-  if (includeByline && story.byline)    add(story.byline,    'byline');
+  if (includeByline && story.byline)    for (const r of bylineRegions(story.byline)) regions.push({ text: r.text, styleKey: r.key });
   if (includeByline && story.dateline)  add(story.dateline,  'dateline');
   // Body — split paragraphs. Prefer plain text for clean line breaks;
   // `body` is the field name on edition asset-content payloads.
@@ -2245,12 +2284,9 @@ async function flowCombinedStoryStream(frame, story, styleMap, opts = {}) {
   const SPAN_KEYS = { kicker: 1, headline: 1, deck: 1 };
   for (let i = 0; i < regions.length && i < paras.length; i++) {
     const styleKey = regions[i].styleKey;
-    const styleName = styleMap && styleMap.paragraph && styleMap.paragraph[styleKey];
     try {
-      const style = styleName ? doc.paragraphStyles.itemByName(styleName) : null;
-      if (style && style.isValid) {
-        paras.item(i).applyParagraphStyle(style, true);
-      }
+      const style = storyStyle(doc, styleMap, styleKey);
+      if (style) paras.item(i).applyParagraphStyle(style, true);
     } catch { /* style application is best-effort */ }
     // After the style: clearing overrides (the `true` above) puts the span
     // back to one column. A headline word wider than that fits nowhere, and
@@ -2263,15 +2299,14 @@ async function flowCombinedStoryStream(frame, story, styleMap, opts = {}) {
   }
 }
 
-// ── The jump line has to show ─────────────────────────────────────────
+// ── Cutting a story for a jump ────────────────────────────────────────
 //
-// A jump cuts its story where the frame stops showing it, then ends the story
-// with "See SLUG, A10". Cut at the last line that shows, the jump line itself
-// lands in overset and does not print: in InDesign (2026-12-18) all 17
-// characters of "See JUMPTEST, 10" were overset. So once the line is on, the
-// cut moves back a sentence at a time, sending that text on to the jump page
-// too, until the line shows. Both jumps use this: Capture/Drop Jump on the
-// Budget tab and Build's automatic jumps (captureOverflow).
+// "See SLUG, A10" goes in a small box of its own at the foot of the story
+// (label `turnlineFrame`), so it can be moved when the last paragraph is
+// tightened (Michael, 2026-12-24). Its wrap keeps the story's text above it.
+// The story is then cut at a sentence, where its frame stops showing it, and
+// the rest goes to the jump page. Both jumps use this: Capture on the Budget
+// tab and Build's automatic jumps (captureOverflow).
 
 const SENTENCE_CLOSERS = '"\'”’)]»';
 
@@ -2301,11 +2336,10 @@ function storyOverset(story) {
   try { return !!story.overflows; } catch { return false; }
 }
 
-// `story` is `fullText` cut to end at `bodyEnd`, followed by its jump line.
-// Gives up whole sentences before the jump line until the line shows. Returns
-// where the body ends now (an index into fullText; the jump page takes the
-// rest) and whether the line shows.
-function fitJumpLine(story, fullText, bodyEnd, maxSteps = 80) {
+// `story` holds `fullText` up to `bodyEnd`. Cutting it can move its lines, so
+// give up whole sentences until everything left shows. Returns where the body
+// ends now (the jump page takes the rest) and whether all of it shows.
+function fitJumpBody(story, fullText, bodyEnd, maxSteps = 80) {
   let end = bodyEnd;
   for (let step = 0; step < maxSteps && storyOverset(story); step++) {
     const cut = previousBreak(fullText, end);
@@ -2314,6 +2348,123 @@ function fitJumpLine(story, fullText, bodyEnd, maxSteps = 80) {
     end = cut;
   }
   return { end, fits: !storyOverset(story) };
+}
+
+// How many of the story's characters show in `frame`, its last one. Lines are
+// asked, not characters.length, which can be 0 or the whole story for an
+// overset frame. 0 when the frame shows no line.
+function visibleLength(frame, total) {
+  try {
+    const n = frame.lines.length;
+    if (!n) return 0;
+    const line = frame.lines.item(n - 1);
+    return Math.max(0, Math.min(total, line.characters.item(line.characters.length - 1).index + 1));
+  } catch (e) {
+    console.warn('[wvnews-print] could not read the last line:', e?.message || e);
+    try { return Math.min(total, frame.characters.length); } catch { return total; }
+  }
+}
+
+// Where to cut `text` so that no more than `visible` characters stay: after a
+// paragraph or a sentence, or failing both, between words.
+function sentenceCut(text, visible) {
+  if (visible >= text.length) return text.length;
+  for (let i = visible - 1; i > 0; i--) {
+    const ch = text.charAt(i);
+    if (ch === '\r') return i + 1;
+    if ((ch === '.' || ch === '!' || ch === '?') && /\s/.test(text.charAt(i + 1))) return i + 1;
+  }
+  const space = text.lastIndexOf(' ', visible);
+  return space > 0 ? space : visible;
+}
+
+// How far a paragraph rule above the first line reaches over the frame's top.
+// The Telegram's jump line has one, 5.5 pt up: it struck through the text.
+function ruleRise(frame) {
+  try {
+    const first = frame.parentStory.paragraphs.item(0);
+    if (!first.ruleAbove) return 0;
+    const line = frame.lines.item(0);
+    const drop = Number(line.baseline) - frame.geometricBounds[0];
+    const rise = Number(first.ruleAboveOffset) + Number(first.ruleAboveLineWeight) - drop;
+    return rise > 0 ? rise : 0;
+  } catch { return 0; }
+}
+
+// The jump line in a box of its own, at the foot of the last column of
+// `source` that shows text. That is not always the frame's foot: an ad can
+// cover the bottom of a story's frame, or its last column.
+function addTurnline(doc, source, line, styleMap) {
+  return withPoints(doc, () => {
+    const gb = Array.from(source.geometricBounds);
+    const [, il, ib, ir] = insetsOf(source);
+    let cols = 1, gutter = 0;
+    try { cols = source.textFramePreferences.textColumnCount || 1; gutter = Number(source.textFramePreferences.textColumnGutter) || 0; } catch { /* one column */ }
+    const colW = (gb[3] - gb[1] - il - ir - gutter * (cols - 1)) / cols;
+    let col = cols - 1;
+    let foot = gb[2] - ib;
+    try {
+      if (source.overflows) {
+        const last = source.lines.item(source.lines.length - 1);
+        const x = Number(last.horizontalOffset);
+        const base = Number(last.baseline);
+        if (Number.isFinite(x)) col = Math.max(0, Math.min(cols - 1, Math.floor((x - gb[1] - il + 1) / (colW + gutter))));
+        if (Number.isFinite(base)) foot = Math.min(foot, base + (Number(last.pointSize) || 9) * 0.3);
+      }
+    } catch { /* the frame's own foot */ }
+    const left = gb[1] + il + col * (colW + gutter);
+    const frame = source.parentPage.textFrames.add({ geometricBounds: [foot - 40, left, foot, left + colW], label: 'turnlineFrame' });
+    try {
+      try { frame.itemLayer = source.itemLayer; } catch { /* the active layer */ }
+      // An ad's wrap must not hide the line that tells readers where to go.
+      try { frame.textFramePreferences.ignoreWrap = true; } catch { /* wraps */ }
+      frame.parentStory.contents = line;
+      styleStoryParagraphs(doc, frame.parentStory, ['jumpOut'], styleMap);
+      const text = frame.parentStory;
+      let height = fitTextHeight(frame) - (foot - 40);
+      // Keep the jump word whole, unless it is wider than the column.
+      try {
+        text.hyphenation = false;
+        height = fitTextHeight(frame) - (foot - 40);
+        if (storyOverset(text)) { text.hyphenation = true; height = fitTextHeight(frame) - (foot - 40); }
+      } catch { /* as the style has it */ }
+      frame.geometricBounds = [foot - height, left, foot, left + colW];
+      try { source.textFramePreferences.ignoreWrap = false; } catch { /* as it was */ }
+      const [above, ...sides] = STORY_WRAP.turnline;
+      applyTextWrap(frame, [above + ruleRise(frame), ...sides]);
+    } catch (e) {
+      try { frame.remove(); } catch { /* gone */ }
+      throw e;
+    }
+    return frame;
+  });
+}
+
+// Cut the story in `source` for a jump. Returns { overflowText, placed, fits }:
+// the text for the jump page, whether the jump line went on, and whether all
+// the text left on this page shows. null when the frame is too short to show
+// any of the story above a jump line; then nothing has changed.
+function cutForJump(doc, source, line, styleMap) {
+  const story = source.parentStory;
+  const fullText = story.contents;
+  let tag = null;
+  try { tag = addTurnline(doc, source, line, styleMap); }
+  catch (e) { console.warn('[wvnews-print] could not add the jump line:', e?.message || e); }
+  const over = storyOverset(story);
+  const visible = over ? visibleLength(source, fullText.length) : fullText.length;
+  if (!visible) { try { if (tag) tag.remove(); } catch { /* gone */ } return null; }
+
+  // Take out characters rather than set the contents, which would strip every
+  // paragraph's style.
+  let end = sentenceCut(fullText, visible);
+  while (end > 0 && /\s/.test(fullText.charAt(end - 1))) end--;
+  const length = story.contents.length;
+  if (end < length) {
+    try { story.characters.itemByRange(end, length - 1).remove(); }
+    catch { story.contents = fullText.slice(0, end); }
+  }
+  const fit = fitJumpBody(story, fullText, end);
+  return { overflowText: fullText.slice(fit.end).replace(/^\s+/, ''), placed: !!tag, fits: fit.fits };
 }
 
 // The slug as both ends of a jump print it: "See DATA CENTER, A11" on the
@@ -2368,22 +2519,11 @@ const firstWords = (s, n = 6) => {
   return w.length > n ? `${w.slice(0, n).join(' ')}…` : w.join(' ');
 };
 
-// Cross-document Dead Drop — phase 1: capture the source.
+// Cross-document jump, first half: capture the source.
 //
-// Production Blox convention: the source page has the body frame AND
-// a separate small frame labeled `turnlineFrame` (typically bottom of
-// the body column) that receives the "See SLUG, A4" jump-out line.
-// They live in independent text frames so each can be styled and
-// positioned independently — JTL Jump Turnline's object style is
-// even bottom-aligned per the Exponent stylesheet.
-//
-// Operator selects the source body frame (the overflowing one). We:
-//   1. Compute the overflow text (everything the frame can't show)
-//   2. Surgically truncate the body story to just the visible portion
-//      (preserving its existing paragraph styles)
-//   3. Locate `turnlineFrame` on the same spread (by Script Label) and
-//      populate it with `See SLUG, [DESTPAGE]`, styled JTL Jump Turnline
-//   4. Stash overflow + slug + source page label for phase 2
+// The operator selects the overflowing body frame. Its jump line goes on in
+// its own box, "See SLUG, [DESTPAGE]"; the story is cut above it; and the rest
+// of the text, the slug and the source page are kept for Drop Jump.
 async function captureSourceForJump(slug, styleMap) {
   const id = host();
   console.log('[wvnews-print] captureSourceForJump: slug=', slug);
@@ -2422,136 +2562,11 @@ async function captureSourceForJump(slug, styleMap) {
 
           const safeSlug = String(slug || '').trim().toUpperCase().replace(/[^A-Z0-9 -]/g, '') || 'CONTINUED';
 
-          // Capture the full story contents BEFORE we modify anything.
-          const story = source.parentStory;
-          const fullText = story.contents;
-          const totalLen = fullText.length;
-
-          // What's actually visible in the source frame? Use `lines` —
-          // it only contains laid-out lines (overset content is excluded).
-          // The last character of the last visible line, plus 1, is the
-          // exact story-index where overset begins.
-          //
-          // `source.characters.length` is NOT reliable for this: on an
-          // unthreaded overset frame it can return 0 or the full story
-          // length depending on InDesign's composition state. Using
-          // lines avoids that ambiguity.
-          let visibleLen = totalLen;
-          try {
-            const lineCount = source.lines.length;
-            if (lineCount > 0) {
-              const lastLine = source.lines.item(lineCount - 1);
-              const lastChar = lastLine.characters.item(lastLine.characters.length - 1);
-              // `index` is the position in the parent story.
-              visibleLen = lastChar.index + 1;
-            } else {
-              // Frame has zero laid-out lines (height too small?). Bail
-              // out so we don't dump the whole story into the jump page.
-              throw new Error('Source frame has no visible lines — nothing to jump.');
-            }
-          } catch (e) {
-            // If we can't measure visible text at all, abort rather
-            // than producing a wrong split.
-            if (e && /no visible lines/.test(e.message || '')) throw e;
-            console.warn('[wvnews-print] line-based visibleLen probe failed, falling back to characters.length:', e);
-            try {
-              visibleLen = source.characters.length;
-            } catch { visibleLen = totalLen; }
-          }
-          if (visibleLen > totalLen) visibleLen = totalLen;
-          if (visibleLen < 0) visibleLen = 0;
-          console.log('[wvnews-print] captureSourceForJump: totalLen=', totalLen, 'visibleLen=', visibleLen);
-
-          // Snap the split point back to the previous SENTENCE boundary
-          // — either a paragraph break (\r) or a sentence terminator
-          // (. ! ?) followed by whitespace. The source page shows the
-          // partial start of the cut paragraph up to its last completed
-          // sentence; the rest of that paragraph (and everything after)
-          // flows to the jump page. We never cut mid-sentence/mid-word.
-          let splitAt = visibleLen;
-          if (visibleLen < totalLen) {
-            let i = visibleLen - 1;
-            while (i > 0) {
-              const ch = fullText.charAt(i);
-              if (ch === '\r') {
-                splitAt = i + 1; // after the paragraph break
-                break;
-              }
-              if (ch === '.' || ch === '!' || ch === '?') {
-                const next = fullText.charAt(i + 1);
-                if (next === ' ' || next === '\r' || next === '\n' || next === '\t' || i + 1 >= visibleLen) {
-                  splitAt = i + 1; // just past the terminator
-                  break;
-                }
-              }
-              i--;
-            }
-            // If no sentence boundary found at all, fall back to
-            // visibleLen so we still split somewhere (better than
-            // dumping the whole story to the jump page).
-            if (i <= 0) splitAt = visibleLen;
-          }
-          console.log('[wvnews-print] captureSourceForJump: splitAt=', splitAt);
-
-          // Surgically truncate the body story at the paragraph boundary
-          // (splitAt), NOT at visibleLen. If we cut at visibleLen we'd
-          // leave the orphan start of the jumped paragraph dangling at
-          // the bottom of the source frame.
-          // We use `splitAt` so the whole paragraph that overflowed
-          // moves cleanly to the jump page.
-          // Setting `story.contents = ...` would strip every paragraph
-          // style — use surgical character removal instead.
-          if (splitAt < totalLen) {
-            try {
-              story.characters.itemByRange(splitAt, totalLen - 1).remove();
-            } catch {
-              story.contents = fullText.slice(0, splitAt);
-            }
-          }
-          // Trim trailing whitespace/newlines so the body frame ends
-          // cleanly without dangling paragraph breaks.
-          try {
-            const tailLen = story.contents.length;
-            const trimmedTail = story.contents.replace(/[\s\r]+$/, '').length;
-            if (tailLen > trimmedTail) {
-              story.characters.itemByRange(trimmedTail, tailLen - 1).remove();
-            }
-          } catch { /* best-effort */ }
-
-          // Locate the SEPARATE turnline frame by Script Label. Search
-          // order:
-          //   1. The current page's items
-          //   2. Other pages on the same spread
-          // Append the turnline as the LAST paragraph of the source
-          // body story — no separate frame. The line shows as the
-          // tail end of the body copy on the source page.
-          // [DESTPAGE] is a placeholder phase 2 patches with the real
-          // destination folio. It is longer than any folio, so a line that
-          // shows with it still shows once it is patched.
-          const jumpOutLine = `See ${safeSlug}, [DESTPAGE]`;
-          const bodyEnd = story.contents.length;
-          let turnlinePlaced = false;
-          try {
-            story.insertionPoints.lastItem().contents = '\r\r' + jumpOutLine;
-            turnlinePlaced = true;
-            const doc = activeDocument();
-            const jumpOutStyleName = styleMap?.paragraph?.jumpOut || 'JTL Jump Turnline';
-            const style = doc.paragraphStyles.itemByName(jumpOutStyleName);
-            if (style && style.isValid) {
-              story.paragraphs.item(story.paragraphs.length - 1).applyParagraphStyle(style, true);
-              console.log('[wvnews-print] applied', jumpOutStyleName, 'to turnline paragraph in body story');
-            } else {
-              console.warn('[wvnews-print] paragraph style not found:', jumpOutStyleName);
-            }
-          } catch (e) {
-            console.warn('[wvnews-print] could not append turnline:', e);
-          }
-
-          // The turnline went on after the last line that shows, so it starts
-          // in overset: move the cut back until it shows.
-          const fit = turnlinePlaced ? fitJumpLine(story, fullText, bodyEnd) : { end: bodyEnd, fits: false };
-          const overflowText = fullText.slice(fit.end).replace(/^\s+/, '');
-          console.log('[wvnews-print] captureSourceForJump: body ends at', fit.end, 'overflowChars=', overflowText.length, 'turnline shows=', fit.fits);
+          // [DESTPAGE] is a placeholder Drop Jump fills in with the folio.
+          const cut = cutForJump(docForUnits, source, `See ${safeSlug}, [DESTPAGE]`, styleMap);
+          if (!cut) { restoreUnits(); throw new Error('That frame is too short to show the story and a jump line. Make it deeper, then capture again.'); }
+          const { overflowText } = cut;
+          console.log('[wvnews-print] captureSourceForJump: overflowChars=', overflowText.length, 'jump line=', cut.placed, 'text fits=', cut.fits);
 
           // Jumps print the folio (A3), as Build's automatic jumps do. In a
           // page's own file InDesign's page name is only the number ("3").
@@ -2564,8 +2579,8 @@ async function captureSourceForJump(slug, styleMap) {
             slug: safeSlug,
             overflowText,
             overflowChars: overflowText.length,
-            turnlinePlaced,
-            turnlineFits: fit.fits,
+            turnlinePlaced: cut.placed,
+            turnlineFits: cut.fits,
           };
           restoreUnits();
           resolve(payload);
@@ -2582,20 +2597,60 @@ async function captureSourceForJump(slug, styleMap) {
   });
 }
 
-// Cross-document Dead Drop — phase 2: drop into the destination.
+// Everything on a page that a new box must keep clear of, as bounds. Boxes
+// that print nothing (no text, picture, border or label) are open space.
+function obstaclesOn(pc) {
+  const out = [];
+  let master = [];
+  try { master = asList(pc.page.masterPageItems).map(concrete); } catch { /* none */ }
+  for (const it of [...itemsOnPage(pc), ...master]) {
+    const kind = classOf(it);
+    // A group's own frames are in the list too; a picture is cropped by its frame.
+    if (/^(Group|Image|PDF|EPS|SVG|WMF|PICT|ImportedPage|Graphic|Guide)$/.test(kind)) continue;
+    try {
+      if (it.visible === false || (it.itemLayer && it.itemLayer.visible === false)) continue;
+      const chars = kind === 'TextFrame' ? it.parentStory.characters.length : 0;
+      const pictures = kind === 'TextFrame' ? 0 : asList(it.allGraphics).length;
+      const drawn = kind === 'GraphicLine' || hasPaint(it) || chars > 0 || pictures > 0;
+      if (!drawn && (kind === 'TextFrame' || !boxLabelOf(it))) continue;
+      out.push(Array.from(it.geometricBounds));
+    } catch { /* an item with no bounds */ }
+  }
+  return out;
+}
+
+// The largest open space on a page, whole columns wide: bounds in points.
+function openSpaceOn(pc) {
+  const b = pc.page.bounds;
+  const m = pc.page.marginPreferences;
+  const columns = pageColumns({
+    left: b[1] + (Number(m.left) || 0), right: b[3] - (Number(m.right) || 0),
+    columnCount: Number(m.columnCount) || 1, gutter: Number(m.columnGutter) || 9,
+  });
+  return largestOpenBox({
+    top: b[0] + (Number(m.top) || 0), bottom: b[2] - (Number(m.bottom) || 0), columns, obstacles: obstaclesOn(pc),
+  });
+}
+
+// The shallowest box that still shows all its text.
+function shrinkToText(frame) {
+  const [top, left, bottom, right] = Array.from(frame.geometricBounds);
+  if (storyOverset(frame.parentStory)) return;
+  let low = top + 12, high = bottom;   // high always fits
+  while (high - low > 2) {
+    const mid = (low + high) / 2;
+    frame.geometricBounds = [top, left, mid, right];
+    if (storyOverset(frame.parentStory)) low = mid; else high = mid;
+  }
+  frame.geometricBounds = [top, left, high, right];
+}
+
+// Cross-document jump, second half: put the rest of the story on the page.
 //
-// Production Blox convention: destination page has THREE separate
-// labeled frames:
-//   `jumpKeywordFrame`   — receives the big bold keyword ("CENTER"),
-//                          styled JC1 Continued Keyword
-//   `jumpContinuedFrame` — receives "(Continued from Page A1)",
-//                          styled JC2 Continued
-//   `bodyFrame`          — receives the overflow body (whatever
-//                          paragraph styles the master template defines)
-//
-// Operator selects the destination `bodyFrame` (or any frame on the
-// dest spread) and clicks Drop. We find the other two by Script Label
-// on the same spread.
+// With nothing selected it draws its own box in the page's largest open space.
+// With a text frame selected it fills that one. Either way the frame gets the
+// slug, "(Continued from Page A1)" and the text, and the source page's jump
+// line gets this page's folio.
 async function completeJumpToFrame(pending, styleMap) {
   const id = host();
   console.log('[wvnews-print] completeJumpToFrame: slug=', pending.slug);
@@ -2622,10 +2677,21 @@ async function completeJumpToFrame(pending, styleMap) {
           } catch { /* best-effort */ }
         }
 
+        let box = null;   // the frame drawn here, taken off again if this fails
         try {
           const sel = id.app.selection;
-          if (!sel || !sel.length) { restoreUnits(); throw new Error('Select an empty destination frame first.'); }
-          const dest = sel[0];
+          let dest = sel && sel.length ? sel[0] : null;
+          const drawn = !dest;
+          if (drawn) {
+            const pc = pageContextOf(docForUnits);
+            const space = openSpaceOn(pc);
+            if (!space) throw new Error(`There is no open space on ${pc.folio || 'this page'} for the jump. Clear some, or draw a text frame and select it, then click Drop Jump again.`);
+            dest = pc.page.textFrames.add({ geometricBounds: space, label: 'jumpFrame' });
+            box = dest;
+            bodyTakesWrap(dest);
+            dest.textFramePreferences.textColumnGutter = 9;
+            dest.textFramePreferences.textColumnCount = Math.max(1, Math.round((space[3] - space[1] + 9) / 127.5));
+          }
           if (groupedStoryMessage(dest, 'destination frame')) { restoreUnits(); throw new Error(groupedStoryMessage(dest, 'destination frame')); }
           if (!dest.parentStory) { restoreUnits(); throw new Error('Selection is not a text frame.'); }
 
@@ -2642,7 +2708,6 @@ async function completeJumpToFrame(pending, styleMap) {
           const destFolio = (dst && dst.folio) || destPage;
           const jumpInLine = `(Continued from Page ${pending.sourceFolio || pending.sourcePage})`;
 
-          // Find keyword + continued frames by Script Label. Same
           const doc = activeDocument();
 
           // Compose the destination body story top-to-bottom:
@@ -2651,8 +2716,7 @@ async function completeJumpToFrame(pending, styleMap) {
           //   [empty paragraph]               ← breathing room before body
           //   [overflow body paragraphs]      ← BCJ Body Copy Justified
           //
-          // Everything lives in the destination bodyFrame's story — no
-          // separate jumpFrame is created. The empty paragraph between
+          // Everything lives in the destination frame's story. The empty paragraph between
           // the "(Continued from…)" line and the body keeps body copy
           // from butting against the jump header.
           const dStory = dest.parentStory;
@@ -2694,6 +2758,11 @@ async function completeJumpToFrame(pending, styleMap) {
             console.warn('[wvnews-print] dest body styling failed:', e);
           }
           keepHeaderWhole(dStory);
+          if (drawn) {
+            shrinkToText(dest);
+            try { id.app.select(dest); } catch { /* no window */ }
+          }
+          const { shown, total } = shownLength(dStory, dest);
 
           // Patch the [DESTPAGE] placeholder in the source doc's
           // turnline. We look for the exact "See SLUG, [DESTPAGE]"
@@ -2715,8 +2784,11 @@ async function completeJumpToFrame(pending, styleMap) {
                 // Replace only the placeholder substring, preserving
                 // surrounding paragraph styles.
                 try {
-                  st.characters.itemByRange(idx, idx + needle.length - 1).remove();
-                  st.insertionPoints.item(idx).contents = replacement;
+                  // The folio goes in first, so the line is never empty: an
+                  // emptied box can lose its paragraph style.
+                  const at = idx + needle.length - '[DESTPAGE]'.length;
+                  st.insertionPoints.item(at).contents = destFolio;
+                  st.characters.itemByRange(at + destFolio.length, at + destFolio.length + '[DESTPAGE]'.length - 1).remove();
                 } catch {
                   // Fallback: full content rewrite.
                   st.contents = c.replace(needle, replacement);
@@ -2740,9 +2812,12 @@ async function completeJumpToFrame(pending, styleMap) {
             destFile: (dst && dst.fileName) || destDocName,
             slug: pending.slug,
             patchedInDoc,
+            boxDrawn: drawn,
+            hiddenChars: total - shown,
             jumpPlaced: true,   // keyword + continued always inserted into dest body now
           });
         } catch (e) {
+          try { if (box) box.remove(); } catch { /* gone */ }
           restoreUnits();
           console.error('[wvnews-print] completeJumpToFrame error:', e);
           reject(e);
@@ -2939,6 +3014,7 @@ async function flowIntoFrame(frame, bindKind, value, styleHint, styleMap, story)
     return;
   }
   if (frame.parentStory) {
+    if (bindKind === 'byline' && !styleHint) { setBylineParagraphs(activeDocument(), frame, value, styleMap); return; }
     frame.parentStory.contents = '';
     frame.parentStory.contents = storyFieldText(bindKind, value);
     const styleName = styleHint || (styleMap && styleMap.paragraph && styleMap.paragraph[bindKind]);
@@ -2957,10 +3033,6 @@ function applyParagraphStyle(text, name) {
   } catch {}
 }
 
-// Apply bounding-box text wrap with a small offset to a frame. Used
-// on every frame the plugin creates so adjacent body text auto-flows
-// around them when the operator repositions things manually after
-// the fact. 6pt offset = ~0.08", a standard newsroom default.
 // Auto-paginate a single page: read the layout config for the given
 // publication profile + page role, sort the assigned stories by
 // weight, assign each to a position in priority order, and place
@@ -2970,7 +3042,7 @@ function applyParagraphStyle(text, name) {
 // pageRole   — e.g. 'A1' (corresponds to a .json file in that folder)
 // stories    — array of budget assets assigned to this page
 // Returns { placements: [{story, weight, position, placed, error?}...], unplaced: [...], skipped: [...] }
-async function autoPaginatePage(pubProfile, pageRole, stories) {
+async function autoPaginatePage(pubProfile, pageRole, stories, styleMap = null) {
   if (!stories || !stories.length) {
     throw new Error('No stories provided to paginate.');
   }
@@ -3046,7 +3118,7 @@ async function autoPaginatePage(pubProfile, pageRole, stories) {
       : undefined;
     const blockId = p.position.defaultBlock;
     try {
-      const result = await placeAndBindStoryBlock(blockId, p.story, anchor);
+      const result = await placeAndBindStoryBlock(blockId, p.story, anchor, styleMap);
       p.placed = true;
       p.framesBound = result.framesBound;
       p.grouped = !!result.grouped;
@@ -3074,12 +3146,13 @@ async function autoPaginatePage(pubProfile, pageRole, stories) {
 // in the snippet's text frames) to the corresponding field on a
 // budget story object. Established by TownNews TCMS and being kept
 // post-migration — see assets/README.md.
+const photoOf = (s) => s.photo || s.image || {};
 const STORY_BLOCK_PLACEHOLDERS = {
   'print_headline':    (s) => storyFieldText('headline', s.headline),
   'print_subheadline': (s) => storyFieldText('deck', s.deck || s.subheadline),
-  'nameline':          (s) => splitBylineByCommas(s.byline) || '',
-  'caption':           (s) => storyFieldText('caption', s.photo?.caption || s.image?.caption),
-  'main story':        (s) => storyFieldText('body', s.bodyText || s.bodyHtml),
+  'nameline':          () => '',   // the name under a mug, which the budget does not carry
+  'caption':           (s) => storyFieldText('caption', photoOf(s).caption || photoOf(s).credit),
+  'main story':        (s) => [splitBylineByCommas(s.byline), storyFieldText('body', s.bodyText || s.bodyHtml)].filter(Boolean).join('\r'),
 };
 
 // Available Story Block sizes — keys match filenames in
@@ -3107,7 +3180,7 @@ const STORY_BLOCK_IDS = [
 //             is placed at its saved origin (whatever the designer set).
 //
 // Returns { placed: [PageItem...], framesBound: string[] }.
-async function placeAndBindStoryBlock(blockId, story, anchor) {
+async function placeAndBindStoryBlock(blockId, story, anchor, styleMap = null) {
   const id = host();
   if (!STORY_BLOCK_IDS.includes(blockId)) {
     throw new Error(`Unknown story block id: ${blockId}`);
@@ -3354,6 +3427,7 @@ async function placeAndBindStoryBlock(blockId, story, anchor) {
   // Walk every new text frame; if its contents matches a known
   // placeholder, replace it.
   const framesBound = [];
+  const parts = {};   // placeholder → its frame
   for (const item of newItems) {
     const tag = classOf(item);
     let preview = '';
@@ -3366,7 +3440,8 @@ async function placeAndBindStoryBlock(blockId, story, anchor) {
 
     try {
       if (tag === 'TextFrame') {
-        bindPlaceholderInFrame(item, story, framesBound);
+        const what = bindPlaceholderInFrame(item, story, framesBound, styleMap);
+        if (what && !parts[what]) parts[what] = item;
       }
       try { item.insertLabel('wvnews-asset-id', String(story.id)); }
       catch { /* best-effort */ }
@@ -3374,6 +3449,8 @@ async function placeAndBindStoryBlock(blockId, story, anchor) {
       console.warn('[wvnews-print] item bind failed:', e?.message || e);
     }
   }
+
+  settleStoryBlock(doc, topLevel, parts['print_headline'], parts['main story']);
 
   // Photo: drop the story's photo into the largest rectangle in the
   // new items.
@@ -3498,31 +3575,79 @@ function groupedStoryMessage(item, what) {
 //      `nameline`, `main story`, etc.) are unique enough not to
 //      appear in chrome text.
 // No-op if no match (the text frame is part of the snippet chrome).
-function bindPlaceholderInFrame(frame, story, framesBound) {
+// Returns the placeholder the frame held, filled or not.
+function bindPlaceholderInFrame(frame, story, framesBound, styleMap = null) {
   let raw;
   try { raw = frame.parentStory?.contents || ''; }
-  catch { return; }
+  catch { return ''; }
   const haystack = String(raw).trim().toLowerCase();
-  if (!haystack) return;
+  if (!haystack) return '';
 
   for (const [placeholder, getter] of Object.entries(STORY_BLOCK_PLACEHOLDERS)) {
     const needle = placeholder.toLowerCase();
     if (haystack === needle || haystack.indexOf(needle) !== -1) {
       const value = getter(story);
+      if (placeholder === 'nameline') {
+        // Never print the word itself. The mug and its name are placed by hand.
+        try { frame.parentStory.contents = ''; } catch { /* as it is */ }
+        return placeholder;
+      }
       if (value == null || value === '') {
         console.log(`[wvnews-print] placeholder "${placeholder}" matched but story has no value`);
-        return;
+        return placeholder;
       }
       try {
-        frame.parentStory.contents = String(value);
+        const doc = activeDocument();
+        if (placeholder === 'caption') {
+          flowCaptionCredit(doc, frame, photoOf(story).caption, photoOf(story).credit, styleMap);
+        } else {
+          frame.parentStory.contents = String(value);
+        }
+        // The byline leads the body text; the rest keeps the block's style.
+        if (placeholder === 'main story') {
+          styleStoryParagraphs(doc, frame.parentStory, bylineRegions(story.byline).map((r) => r.key), styleMap);
+        }
         framesBound.push(placeholder);
         console.log(`[wvnews-print] bound "${placeholder}" -> "${String(value).slice(0, 50)}${String(value).length > 50 ? '...' : ''}"`);
       } catch (e) {
         console.warn('[wvnews-print] could not bind', placeholder, e?.message || e);
       }
-      return; // matched one, done
+      return placeholder; // matched one, done
     }
   }
+  return '';
+}
+
+// A placed block, once its words are in: the headline's box as deep as the
+// headline, what sits below it moved to match, and the body level with the
+// headline's top with no wrap of its own, so its text starts right under.
+function settleStoryBlock(doc, topLevel, headline, body) {
+  if (body) bodyTakesWrap(body);
+  if (!headline) return;
+  withPoints(doc, () => {
+    try {
+      const before = Array.from(headline.geometricBounds);
+      // Measured clear of the photo under it, whose wrap would push the
+      // headline's next line down past the photo.
+      const tfp = headline.textFramePreferences;
+      const ignored = tfp.ignoreWrap === true;
+      tfp.ignoreWrap = true;
+      const dy = fitTextHeight(headline) - before[2];
+      tfp.ignoreWrap = ignored;
+      const isPart = (a, b) => { try { return !!b && a.id === b.id; } catch { return a === b; } };
+      if (Math.abs(dy) > 0.1) {
+        for (const it of topLevel) {
+          if (isPart(it, headline) || isPart(it, body)) continue;
+          const gb = it.geometricBounds;
+          if (gb[0] >= before[2] - 2) it.geometricBounds = [gb[0] + dy, gb[1], gb[2] + dy, gb[3]];
+        }
+      }
+      if (body) {
+        const gb = body.geometricBounds;
+        if (gb[0] > before[0]) body.geometricBounds = [before[0], gb[1], gb[2], gb[3]];
+      }
+    } catch (e) { console.warn('[wvnews-print] could not settle the story block:', e?.message || e); }
+  });
 }
 
 // Find the largest rectangle by area among placed items — used to
@@ -3552,8 +3677,11 @@ function findLargestRectangle(items, classOf) {
 // listings ran right up to the ads' edges.
 const AD_WRAP_PT = 12;
 
-function applyTextWrap(frame, offsetPt = 6) {
+// Bounding-box text wrap. `offset` is in points: one number for every side, or
+// [top, left, bottom, right].
+function applyTextWrap(frame, offset) {
   if (!frame) return;
+  const sides = Array.isArray(offset) ? offset : [offset, offset, offset, offset];
   try {
     const wrap = frame.textWrapPreferences;
     const idMod = host();
@@ -3573,9 +3701,9 @@ function applyTextWrap(frame, offsetPt = 6) {
     // sides. Some UXP InDesign builds silently reject the array form,
     // so try array first then fall back to scalar.
     try {
-      wrap.textWrapOffset = [offsetPt, offsetPt, offsetPt, offsetPt];
+      wrap.textWrapOffset = sides;
     } catch {
-      try { wrap.textWrapOffset = offsetPt; } catch { /* give up */ }
+      try { wrap.textWrapOffset = Math.max(...sides); } catch { /* give up */ }
     }
     if (vp) { try { vp.horizontalMeasurementUnits = sH; vp.verticalMeasurementUnits = sV; } catch { /* ignore */ } }
     const lbl = (() => { try { return frame.label || frame.constructor?.name || '?'; } catch { return '?'; } })();
@@ -4846,23 +4974,9 @@ function applyAutoColumns(doc, frame) {
 // a valid style in the doc.
 function setBylineParagraphs(doc, frame, bylineRaw, styleMap) {
   if (!frame || !frame.parentStory || !bylineRaw) return false;
-  const text = splitBylineByCommas(bylineRaw);
-  if (!text) return false;
-  const ok = setFrameText(frame, text);
-  if (!ok) return false;
-  const by1Name = (styleMap?.paragraph?.byline)  || 'BY1 Byline 1';
-  const by2Name = (styleMap?.paragraph?.byline2) || 'BY2 Byline 2';
-  try {
-    const st1 = doc.paragraphStyles.itemByName(by1Name);
-    const st2 = doc.paragraphStyles.itemByName(by2Name);
-    const paras = frame.parentStory.paragraphs;
-    for (let i = 0; i < paras.length; i++) {
-      const st = (i === 0)
-        ? (st1 && st1.isValid ? st1 : null)
-        : (st2 && st2.isValid ? st2 : (st1 && st1.isValid ? st1 : null));
-      if (st) paras.item(i).applyParagraphStyle(st, true);
-    }
-  } catch { /* best-effort */ }
+  const regions = bylineRegions(bylineRaw);
+  if (!regions.length || !setFrameText(frame, regions.map((r) => r.text).join('\r'))) return false;
+  styleStoryParagraphs(doc, frame.parentStory, regions.map((r) => r.key), styleMap);
   return true;
 }
 
@@ -4888,22 +5002,16 @@ function setFieldText(doc, frame, value) {
 
 // Blox-style combined cutline + credit in one box: the cutline as the
 // first paragraph (IMU style), the credit as the second (IMR style).
-function flowCaptionCredit(doc, frame, caption, credit, capStyle, credStyle) {
+function flowCaptionCredit(doc, frame, caption, credit, styleMap) {
   if (!frame || !frame.parentStory) return;
   const parts = [];
-  if (caption) parts.push({ text: storyFieldText('caption', caption), style: capStyle });
-  if (credit)  parts.push({ text: storyFieldText('credit', credit),  style: credStyle });
+  if (caption) parts.push({ text: storyFieldText('caption', caption), key: 'caption' });
+  if (credit)  parts.push({ text: storyFieldText('credit', credit),  key: 'credit' });
   if (!parts.length) return;
   try {
     frame.parentStory.contents = '';
     frame.parentStory.contents = parts.map(p => p.text).join('\r');
-    const paras = frame.parentStory.paragraphs;
-    for (let i = 0; i < parts.length && i < paras.length; i++) {
-      try {
-        const st = doc.paragraphStyles.itemByName(parts[i].style);
-        if (st && st.isValid) paras.item(i).applyParagraphStyle(st, true);
-      } catch {}
-    }
+    styleStoryParagraphs(doc, frame.parentStory, parts.map(p => p.key), styleMap);
   } catch (e) { console.warn('[wvnews-print] caption+credit failed:', e?.message || e); }
 }
 
@@ -4919,66 +5027,23 @@ function applyParaStyleByKey(doc, frame, styleKey, styleMap) {
   } catch { /* best-effort */ }
 }
 
-// Auto-jump: if a body frame overflows, split it at a sentence boundary,
-// truncate the source to what fits, append a "See SLUG, DEST" turnline
-// (JTL Jump Turnline), move the cut back until that line shows
-// (fitJumpLine), and return the overflow text for the jump page.
-// Returns '' when nothing overflows. (Mirrors captureSourceForJump.)
-// `warn` gets a line for the build summary when the jump line cannot be made
-// to show, which is otherwise only in the UXP log.
+// Build's automatic jump: when a body frame overflows, cut it as Capture does
+// and return the text for the jump page, '' when nothing overflows. `warn`
+// gets a line for the build summary when text is left where nobody can see it.
 function captureOverflow(doc, frame, styleMap, slug, destFolio, warn = null) {
   let overflows = false;
   try { overflows = frame.overflows; } catch {}
   if (!overflows) return '';
-  const story = frame.parentStory;
-  const fullText = story.contents;
-  const totalLen = fullText.length;
-  let visibleLen = totalLen;
-  try {
-    const lc = frame.lines.length;
-    if (lc <= 0) return '';
-    const lastLine = frame.lines.item(lc - 1);
-    visibleLen = lastLine.characters.item(lastLine.characters.length - 1).index + 1;
-  } catch { try { visibleLen = frame.characters.length; } catch { return ''; } }
-  if (visibleLen >= totalLen || visibleLen < 0) return '';
-  let splitAt = visibleLen, i = visibleLen - 1;
-  while (i > 0) {
-    const ch = fullText.charAt(i);
-    if (ch === '\r') { splitAt = i + 1; break; }
-    if (ch === '.' || ch === '!' || ch === '?') {
-      const nx = fullText.charAt(i + 1);
-      if (nx === ' ' || nx === '\r' || nx === '\n' || nx === '\t' || i + 1 >= visibleLen) { splitAt = i + 1; break; }
-    }
-    i--;
+  const line = `See ${jumpSlug(slug)}, ${destFolio}`;
+  const say = (what) => { console.warn(`[wvnews-print] jump: ${what}`); if (warn) warn(what); };
+  const cut = cutForJump(doc, frame, line, styleMap);
+  if (!cut) {
+    say(`JUMP NOT MADE — the story's frame is too short to show any of it above "${line}". Make the frame deeper, then rebuild.`);
+    return '';
   }
-  if (i <= 0) splitAt = visibleLen;
-  if (splitAt < totalLen) {
-    try { story.characters.itemByRange(splitAt, totalLen - 1).remove(); }
-    catch { try { story.contents = fullText.slice(0, splitAt); } catch {} }
-  }
-  try {
-    const tl = story.contents.length, tt = story.contents.replace(/[\s\r]+$/, '').length;
-    if (tl > tt) story.characters.itemByRange(tt, tl - 1).remove();
-  } catch {}
-  const bodyEnd = story.contents.length;
-  let end = bodyEnd;
-  try {
-    const safeSlug = jumpSlug(slug);
-    story.insertionPoints.lastItem().contents = '\r' + `See ${safeSlug}, ${destFolio}`;
-    try {
-      const stName = (styleMap && styleMap.paragraph && styleMap.paragraph.jumpOut) || 'JTL Jump Turnline';
-      const st = doc.paragraphStyles.itemByName(stName);
-      if (st && st.isValid) story.paragraphs.item(story.paragraphs.length - 1).applyParagraphStyle(st, true);
-    } catch { /* the line still goes on unstyled */ }
-    const fit = fitJumpLine(story, fullText, bodyEnd);
-    end = fit.end;
-    if (!fit.fits) {
-      console.warn(`[wvnews-print] jump: "See ${safeSlug}, ${destFolio}" is still overset; make room for it by hand.`);
-      if (warn) warn(`JUMP LINE HIDDEN — "See ${safeSlug}, ${destFolio}" is in overset text, so it will not print. `
-        + 'Make the story\'s frame deeper, or cut the story above it.');
-    }
-  } catch {}
-  return fullText.slice(end).replace(/^\s+/, '');
+  if (!cut.placed) say(`JUMP LINE MISSING — "${line}" could not be added. Add it by hand.`);
+  if (!cut.fits) say(`JUMP TEXT HIDDEN — some of the story above "${line}" is in overset text, so it will not print. Make the story's frame deeper.`);
+  return cut.overflowText;
 }
 
 // Fill a jumplanding page's `jumpstoryN` / `jumpheadlineN` slots from the
@@ -5077,9 +5142,11 @@ function fillJumpLanding(doc, page, spread, jumpQueue, styleMap, { diag = null, 
 //     Multi-story pages number the frames headline-1/body-1, … keyed by
 //     the asset's frameKey (story-2 → suffix "-2"); plain names also work.
 //
-//  B) Combined box (opinion-style): a `story-N` box present and no
-//     separate frames — the WHOLE story (headline+body) flows into the
-//     one styled box; multiple stories auto-distribute across the boxes.
+//  B) One box per story: a `story-N` box present and no separate frames.
+//     The story is built out inside it (layoutStoryBoxes): the box becomes
+//     the body, with the photo, cutline, headline and deck as boxes on it.
+//     Too small a box takes the whole story as one run of text instead.
+//     Multiple stories auto-distribute across the boxes.
 //
 // Photo + cutline always live in their own frames either way.
 async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
@@ -5127,16 +5194,28 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
       const f = findField('photo');
       if (f) await placeUrlIntoFrame(f, asset.photo.url, `story-${asset.id}-photo`);
     }
-    // Prefer one combined `imagecaptionN` box (cutline IMU + credit IMR);
-    // otherwise fall back to separate caption / credit boxes.
-    const capBox = findField('imagecaption');
+    // The cutline and credit share a box: `imagecaptionN`, or `captionN` when
+    // the snippet gives the credit no box of its own.
+    const creditBox = findField('credit');
+    const capBox = findField('imagecaption') || (creditBox ? null : findField('caption'));
     if (capBox && capBox.parentStory) {
-      const sp = (styleMap && styleMap.paragraph) || {};
-      flowCaptionCredit(doc, capBox, asset.photo.caption, asset.photo.credit,
-        sp.caption || 'IMU Image Cutline Caption', sp.credit || 'IMR Image Credit');
+      flowCaptionCredit(doc, capBox, asset.photo.caption, asset.photo.credit, styleMap);
     } else {
       setField('caption', asset.photo.caption);
       setField('credit',  asset.photo.credit);
+    }
+  };
+
+  // Auto-jump: when the body overflows and the edition has a jump page, cut it
+  // here and queue the rest for that page.
+  const queueJump = (frame) => {
+    if (!opts.jumpQueue || !opts.jumpFolio) return;
+    const slug = String(asset.slug || asset.headline || '').split(/\s+/).slice(0, 2).join(' ');
+    const overflow = captureOverflow(doc, frame, styleMap, slug, opts.jumpFolio,
+      (line) => { if (opts.diag) opts.diag.push(line); });
+    if (overflow) {
+      opts.jumpQueue.push({ slug, text: overflow, sourceFolio: opts.folio || '' });
+      console.log(`[wvnews-print] jump: ${asset.id} overflows -> "See ${slug}, ${opts.jumpFolio}" (${overflow.length} chars queued)`);
     }
   };
 
@@ -5213,37 +5292,9 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
       // preservation, because the snippet's `story-N` frame often
       // ships with [No paragraph style] and the WV News stylesheet
       // REQUIRES BCJ to win on body and BY1/BY2 on the byline lines.
-      try {
-        const by1Name  = styleMap?.paragraph?.byline  || 'BY1 Byline 1';
-        const by2Name  = styleMap?.paragraph?.byline2 || 'BY2 Byline 2';
-        const bodyName = styleMap?.paragraph?.body    || 'BCJ Body Copy Justified';
-        const by1  = doc.paragraphStyles.itemByName(by1Name);
-        const by2  = doc.paragraphStyles.itemByName(by2Name);
-        const bod  = doc.paragraphStyles.itemByName(bodyName);
-        const paras = bodyBox.parentStory.paragraphs;
-        for (let i = 0; i < paras.length; i++) {
-          let st = null;
-          if (i < bylineParaCount) {
-            st = (i === 0)
-              ? (by1 && by1.isValid ? by1 : null)
-              : (by2 && by2.isValid ? by2 : (by1 && by1.isValid ? by1 : null));
-          } else {
-            st = (bod && bod.isValid ? bod : null);
-          }
-          if (st) paras.item(i).applyParagraphStyle(st, true);
-        }
-      } catch { /* best-effort */ }
-      // Auto-jump: if the body overflows and the edition has a jump page,
-      // capture the overflow + turnline and queue the continuation.
-      if (opts.jumpQueue && opts.jumpFolio) {
-        const slug = String(asset.slug || asset.headline || '').split(/\s+/).slice(0, 2).join(' ');
-        const overflow = captureOverflow(doc, bodyBox, styleMap, slug, opts.jumpFolio,
-          (line) => { if (opts.diag) opts.diag.push(line); });
-        if (overflow) {
-          opts.jumpQueue.push({ slug, text: overflow, sourceFolio: opts.folio || '' });
-          console.log(`[wvnews-print] jump: ${asset.id} overflows -> "See ${slug}, ${opts.jumpFolio}" (${overflow.length} chars queued)`);
-        }
-      }
+      styleStoryParagraphs(doc, bodyBox.parentStory,
+        flowed.map((_, n) => (n >= bylineParaCount ? 'body' : (n ? 'byline2' : 'byline'))), styleMap);
+      queueJump(bodyBox);
     }
     await placePhoto();
     return;
@@ -5253,11 +5304,43 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
   const boxes = opts.storyBoxes || collectStoryFrames(containers);
   const used = opts.used || new Set();
   let box = null;
-  if (asset.frameKey) box = boxes.find(b => b.key === asset.frameKey) || null;
+  if (asset.frameKey) box = boxes.find(b => b.key === asset.frameKey && !used.has(b.id)) || null;
   if (!box) box = boxes.find(b => !used.has(b.id)) || null;
   console.log(`[wvnews-print] placeStory ${asset.id} frameKey=${asset.frameKey} pathA(headline=${!!headlineBox},body=${!!bodyBox}) boxes=[${boxes.map(b => b.key).join(',')}] -> ${box ? 'box ' + box.key : 'NO TARGET'}`);
   if (box) {
     used.add(box.id);
+    if (storyFitsBoxes(doc, box.frame)) {
+      // The photo's own box on the page, if the snippet drew one: this
+      // story's by number, or one with no number that nothing has filled.
+      const photoBox = findField('photo');
+      const numbered = !!photoBox && !!slot && boxLabelOf(photoBox).endsWith(slot);
+      const ownPhoto = !!photoBox && (numbered || !holdsPlacedContent(photoBox));
+      const n = slot || String(storyFrameOrder(box.key) || 1);
+      try {
+        const { created, warnings } = layoutStoryBoxes(doc, page, null, asset, styleMap, {
+          bodyFrame: box.frame,
+          labels: { kicker: `kicker-${n}`, headline: `headline-${n}`, deck: `deck-${n}`, photo: `photo-${n}`, caption: `imagecaption-${n}` },
+          photo: !ownPhoto, kicker: true, dateline: true, leadIn: true,
+          columns: (frame) => applyAutoColumns(doc, frame),
+          where: opts.folio || 'this page',
+        });
+        // Marked as the snippet's box was, so changing the page's snippet
+        // treats them alike: filled boxes stay, and are named as kept.
+        let mark = '';
+        try { mark = box.frame.extractLabel(SNIPPET_KEY); } catch { /* unmarked */ }
+        for (const [key, frame] of Object.entries(created)) {
+          if (key === 'body' || !mark) continue;
+          try { frame.insertLabel(SNIPPET_KEY, mark); } catch { /* unmarked */ }
+        }
+        for (const line of warnings) { console.warn(`[wvnews-print] ${line}`); if (opts.diag) opts.diag.push(line); }
+        queueJump(box.frame);
+        if (ownPhoto) await placePhoto();
+        else await placeStoryPhoto(created.photo, asset);
+        return;
+      } catch (e) {
+        console.warn('[wvnews-print] story boxes failed; the story goes in as one box:', e?.message || e);
+      }
+    }
     // Auto-fit the box's columns to its width (headline/deck span them).
     const ncol = applyAutoColumns(doc, box.frame);
     console.log(`[wvnews-print] story box ${box.key} -> ${ncol} columns`);
@@ -6952,5 +7035,6 @@ module.exports = {
   liveAreaOrigin, adSlotBounds, placeAdSlotsForPage,
   placeClassifiedSection, setFeaturedBorder,
   buildClassifiedBlocks, buildLegalBlocks, buildObitBlocks, applyRichTextToFrame,
+  layoutStoryBoxes, bindPlaceholderInFrame, settleStoryBlock,
   anchorInlines, frameColumnWidthPt, runLinerChain, dropEmptyDrawn, linerBoxBounds, captureOverflow, previousBreak, fillJumpLanding, jumpSlug, placeStoryAsset, planBuildRun, jumpRunNotes, placeSnippetIntoActiveDoc, stampFolio, splitSnippetPieces, holdsPlacedContent, markSnippetPieces, SNIPPET_KEY, // for their tests
 };

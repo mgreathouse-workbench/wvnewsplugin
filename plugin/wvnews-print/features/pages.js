@@ -35,7 +35,7 @@ const PHASE = {
 // Build's Details lines that say something on the page will not print as
 // meant: text cut off or hidden, a jump with one end missing, ads off the
 // grid. Not MASTER GUESSED or NO SNIPPET ASSIGNED, which are the record.
-const PRINT_WARNING = /^(JUMP [A-Z ]+|HEADLINE CUT OFF|SNIPPET FAILED TO LAND|NO AD WELLS BUILT) — /;
+const PRINT_WARNING = /^(JUMP [A-Z ]+|HEADLINE CUT OFF|HEADLINE MADE SMALLER|SNIPPET FAILED TO LAND|NO AD WELLS BUILT) — /;
 const HEARTBEAT_MS = 5 * 60 * 1000;   // server lock TTL is 90 minutes
 const SWEEP_MS = 10 * 1000;
 

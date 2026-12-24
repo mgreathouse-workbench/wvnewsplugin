@@ -91,9 +91,9 @@ Label a single text frame `storyFrame`. The plugin pours **byline + dateline + b
 | `photoFrame` / `photo2Frame` / `photo3Frame` | Image |
 | `captionFrame` / `caption2Frame` / `caption3Frame` | Caption |
 | `creditFrame` | Photo credit |
-| `turnlineFrame` | Source page: "See SLUG, A4" jump-out line (Dead Drop) |
-| `jumpKeywordFrame` | Destination page: big bold keyword "CENTER" (Dead Drop) |
-| `jumpContinuedFrame` | Destination page: "(Continued from Page A1)" (Dead Drop) |
+| `story-1`, `story-2`, … | One box per story, in a snippet. Build puts the headline, photo, cutline and body boxes inside it |
+
+The plugin also labels two boxes it draws itself: `turnlineFrame` ("See SLUG, A4") and `jumpFrame` (a continuation).
 
 Unlabeled frames are left untouched — useful for static furniture like rule lines, page numbers, mastheads.
 
@@ -169,24 +169,11 @@ When you're done testing in demo mode:
 
 Newspaper layouts routinely run a story across two pages — start on A1, continue on A4 with a "See CANVASS, A4" line on the front page and "(Continued from Page A1)" on the jump page. WV News structures each section as a separate `.indd` file, so the plugin uses a **two-phase capture-and-drop** workflow instead of InDesign's frame threading (which doesn't work across files).
 
-**Required Script Labels on master pages:**
-- `bodyFrame` — the body column (both source and destination pages)
-- `turnlineFrame` — small frame on the source page that will hold "See CAPTION, A4"
-- `jumpKeywordFrame` — frame on the destination page for the big bold keyword
-- `jumpContinuedFrame` — frame on the destination page for "(Continued from Page A1)"
+No Script Labels are needed.
 
-**Workflow:**
+**On the source page:** select the overflowing story, type the jump word (e.g. `CANVASS`) and click **Capture**. The plugin cuts the story at a sentence and puts "See CANVASS, [DESTPAGE]" (`JTL Jump Turnline`) in a small box of its own at the foot of the story. Move that box freely; the story's text keeps above it.
 
-*Phase 1 — Capture in the source `.indd`:*
-1. Flow the full story; the body overflows
-2. Type the jump caption in the panel (e.g. `CANVASS`) and click **Dead Drop (capture)**
-3. Plugin truncates `bodyFrame` to its visible content (paragraph styles preserved) and populates `turnlineFrame` with `See CANVASS, [DESTPAGE]` styled `JTL Jump Turnline`. The overflow body is stashed in plugin memory.
-
-*Phase 2 — Drop in the destination `.indd`:*
-1. Open the destination file
-2. Select its `bodyFrame`
-3. Click **Drop into selected frame**
-4. Plugin populates: `jumpKeywordFrame` with `CANVASS` (style `JC1 Continued Keyword`), `jumpContinuedFrame` with `(Continued from Page A1)` (style `JC2 Continued`), and `bodyFrame` with the overflow body (style `BCJ Body Copy Justified`). The `[DESTPAGE]` placeholder in the source's turnline is patched with the real destination page label.
+**On the destination page:** with nothing selected, click **Drop Jump**. The plugin draws a box in the page's largest open space, as deep as the text needs, and fills it with the jump word (`JC1 Continued Keyword`), "(Continued from Page A1)" (`JC2 Continued`) and the rest of the story. To use a box of your own, select it first. The source page's line gets the real folio, if that page is still open.
 
 The editor — not the plugin — picks the jump caption; the input starts empty and the button stays disabled until something's typed.
 
