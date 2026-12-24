@@ -148,7 +148,7 @@ function createBudgetView({ html, cx, fmt, ui }) {
         body: pending ? html`<div class="stack">
             <div class="callout callout--info"><div class="callout-text">
               <b>${pending.slug}</b> captured from ${pending.sourceFolio || pending.sourcePage}: ${pending.overflowChars.toLocaleString()} characters waiting.
-              Open the destination page, select its body frame, then drop.
+              Open the destination page, then drop. It draws its own box in the open space; to use a box of yours, select it first.
             </div></div>
             <div class="button-row">
               ${ui.button({ label: 'Drop Jump', action: 'completeJump', variant: 'primary', disabled: busy })}

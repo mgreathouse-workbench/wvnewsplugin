@@ -102,7 +102,7 @@ test('one field into the selected frame', async () => {
 test('a story into labelled frames', async () => {
   const { frames } = setUp(['headlineFrame', 'deckFrame', 'bodyFrame', 'storyFrame']);
   await flowFullStoryIntoLabelledFrames(STORY, STYLES);
-  assert.deepEqual(frames.map(text), [HEADLINE, DECK, BODY, `By Jamie Reed, Staff Reporter\r${BODY}`]);
+  assert.deepEqual(frames.map(text), [HEADLINE, DECK, BODY, `By Jamie Reed\rStaff Reporter\r${BODY}`]);
 });
 
 test('a story package in a drawn box: each paragraph is its own, in its own style', async () => {

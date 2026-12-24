@@ -1,11 +1,9 @@
 // Jumps print where the reader can see them, with the page's folio
 // (found in InDesign on staging, 2026-12-18).
 //
-//   - Capture cut the story at the frame's last visible character and then
-//     added "See JUMPTEST, [DESTPAGE]" after it, so the whole jump line sat in
-//     overset and would not print. Build's automatic jump did the same. Now the
-//     cut moves back a sentence at a time, sending that text to the jump page
-//     too, until the line shows (fitJumpLine).
+//   - "See JUMPTEST, A10" is a box of its own at the foot of the story
+//     (2026-12-24), so it can be moved. Its wrap takes room from the story,
+//     which is cut at a sentence above it, with the rest for the jump page.
 //   - In a page's own file InDesign names the page "3", not "A3". The manual
 //     jump printed "(Continued from Page 3)" and "See JUMPTEST, 10". It now
 //     prints the folio, as Build's automatic jumps already did.
@@ -26,8 +24,9 @@ const fake = {
   MeasurementUnits: { POINTS: 'POINTS' },
   ScriptLanguage: { UXPSCRIPT: 'UXPSCRIPT' },
   UndoModes: { ENTIRE_SCRIPT: 'ENTIRE_SCRIPT' },
-  AutoSizingReferenceEnum: { TOP_LEFT_POINT: 'TOP_LEFT_POINT' },
-  AutoSizingTypeEnum: { HEIGHT_ONLY: 'HEIGHT_ONLY' },
+  AutoSizingReferenceEnum: { TOP_LEFT_POINT: 'TOP_LEFT_POINT', TOP_CENTER_POINT: 'TOP_CENTER_POINT' },
+  AutoSizingTypeEnum: { HEIGHT_ONLY: 'HEIGHT_ONLY', OFF: 'OFF' },
+  TextWrapModes: { NONE: 'NONE', BOUNDING_BOX_TEXT_WRAP: 'BOX' },
 };
 const PLUGIN = path.join(__dirname, '..', 'plugin', 'wvnews-print');
 const realLoad = Module._load;
@@ -50,10 +49,11 @@ const { createActions } = require('../plugin/wvnews-print/ui/actions.js');
 // frame stops showing the story, and whether the jump line shows.
 function fakeStory(text, capacity) {
   const story = {
+    capacity,
     contents: text,
     styled: [],
     unhyphenated: [],   // paragraphs told not to hyphenate
-    get overflows() { return story.contents.length > capacity; },
+    get overflows() { return story.contents.length > story.capacity; },
     recompose() {},
     characters: {
       get length() { return story.contents.length; },
@@ -82,15 +82,38 @@ function fakeStory(text, capacity) {
   return story;
 }
 
+// The room a jump line's box takes from its story, in characters.
+const TAG_TAKES = 60;
+
 function fakeFrame(story, capacity, pageName) {
+  const page = {
+    name: pageName,
+    tags: [],
+    textFrames: {
+      add({ geometricBounds, label }) {
+        const text = fakeStory('', 1000);
+        const tag = {
+          label, geometricBounds, parentStory: text, textFramePreferences: {}, textWrapPreferences: {},
+          remove() { page.tags.splice(page.tags.indexOf(tag), 1); story.capacity += TAG_TAKES; },
+        };
+        story.capacity -= TAG_TAKES;
+        page.tags.push(tag);
+        return tag;
+      },
+    },
+  };
+  const shown = () => Math.min(story.capacity, story.contents.length);
   return {
     parentStory: story,
-    parentPage: { name: pageName },
+    parentPage: page,
+    geometricBounds: [100, 0, 400, 246],
+    textFramePreferences: { textColumnCount: 2, textColumnGutter: 9, insetSpacing: 0 },
     get overflows() { return story.overflows; },
-    // One line whose last character is the last one the frame shows.
+    // One line whose last character is the last one the frame shows. It sits
+    // in the second column, at 380 pt.
     lines: {
-      length: 1,
-      item: () => ({ characters: { length: 1, item: () => ({ index: Math.min(capacity, story.contents.length) - 1 }) } }),
+      get length() { return shown() > 0 ? 1 : 0; },
+      item: () => ({ baseline: 380, pointSize: 10, horizontalOffset: 128, characters: { length: 1, item: () => ({ index: shown() - 1 }) } }),
     },
     toString() { return '[object TextFrame]'; },
   };
@@ -149,51 +172,57 @@ test('previousBreak counts a sentence that ends in a closing quote', () => {
 async function capture(capacity) {
   const story = fakeStory(TEXT, capacity);
   const frame = fakeFrame(story, capacity, '3');
-  const doc = fakeDoc('wv_EXT_121826_A3.indd', 'A3', [story]);
+  const [page] = [frame.parentPage];
+  const tagStories = { get length() { return page.tags.length + 1; }, item: (i) => (i ? page.tags[i - 1].parentStory : story) };
+  const doc = { ...fakeDoc('wv_EXT_121826_A3.indd', 'A3', []), stories: tagStories };
   fake.app = fakeApp([doc], doc, [frame]);
   const c = await id.captureSourceForJump('jumptest', {});
-  return { c, story, doc };
+  return { c, story, doc, tag: page.tags[0], page };
 }
 
-function bodyOf(story) {
-  const at = story.contents.lastIndexOf(`\r\r${LINE}`);
-  assert.ok(at > 0, `the story ends with its jump line: ${JSON.stringify(story.contents.slice(-60))}`);
-  return story.contents.slice(0, at);
-}
-
-test('Capture: when the frame ends at a paragraph, the jump line still shows', async () => {
-  // The case seen in InDesign: the frame shows exactly five paragraphs.
-  const capacity = PARAS.slice(0, 5).join('\r').length + 1;
-  const { c, story } = await capture(capacity);
-  assert.equal(story.overflows, false, 'nothing is overset, the jump line included');
-  assert.equal(c.turnlinePlaced, true);
-  assert.equal(c.turnlineFits, true);
-  const body = bodyOf(story);
-  assert.match(body, /[.]$/, 'the body ends at the end of a sentence');
-  assert.equal(words(`${body} ${c.overflowText}`), words(TEXT), 'no text is lost or repeated');
+test('Capture puts the jump line in its own box, and none of it in the story', async () => {
+  const { c, story, tag } = await capture(PARAS.slice(0, 5).join('\r').length + 1);
+  assert.equal(tag.label, 'turnlineFrame');
+  assert.equal(tag.parentStory.contents, LINE);
+  assert.deepEqual(tag.parentStory.styled, [[0, 'JTL Jump Turnline']]);
+  assert.ok(!story.contents.includes('JUMPTEST'));
+  assert.equal(story.overflows, false);
+  assert.deepEqual([c.turnlinePlaced, c.turnlineFits], [true, true]);
+  assert.match(story.contents, /[.]$/, 'the story ends at the end of a sentence');
+  assert.equal(words(`${story.contents} ${c.overflowText}`), words(TEXT), 'no text is lost or repeated');
   assert.equal(c.overflowChars, c.overflowText.length);
 });
 
-test('Capture: when the frame ends mid-sentence, the cut is a whole sentence earlier', async () => {
-  const capacity = PARAS.slice(0, 7).join('\r').length + 40;  // partway into paragraph 8
-  const { c, story } = await capture(capacity);
-  assert.equal(story.overflows, false);
-  assert.equal(c.turnlineFits, true);
-  const body = bodyOf(story);
-  assert.match(body, /[.]$/);
-  assert.ok(story.contents.length <= capacity);
-  assert.equal(words(`${body} ${c.overflowText}`), words(TEXT));
+test('the jump line sits where the story stops showing, one column wide', async () => {
+  // Two 118.5 pt columns; the last line that shows is in the second, at 380,
+  // above the frame's foot at 400 (an ad can cover the rest).
+  const { tag } = await capture(PARAS.slice(0, 5).join('\r').length + 1);
+  assert.deepEqual(tag.geometricBounds.map(Math.round), [343, 128, 383, 246]);
+  assert.deepEqual(tag.textWrapPreferences.textWrapOffset, [4, 0, 0, 0], 'the text keeps above it');
+  assert.equal(tag.textFramePreferences.ignoreWrap, true, 'an ad beside it cannot hide it');
 });
 
-test('Capture: a frame too short for the jump line says so instead of hiding it', async () => {
-  // Room for the first sentence and a little more, but not for the line too:
-  // there is no earlier sentence left to give up.
-  const capacity = 'Paragraph 1 starts here.'.length + 5;
-  const { c, story } = await capture(capacity);
-  assert.equal(c.turnlinePlaced, true);
-  assert.equal(c.turnlineFits, false);
-  assert.equal(bodyOf(story), 'Paragraph 1 starts here.', 'the first sentence stays on the page');
-  assert.equal(words(`${bodyOf(story)} ${c.overflowText}`), words(TEXT));
+test('Capture: when the frame ends mid-sentence, the cut is a whole sentence earlier', async () => {
+  const { c, story } = await capture(PARAS.slice(0, 7).join('\r').length + 40);
+  assert.equal(story.overflows, false);
+  assert.match(story.contents, /[.]$/);
+  assert.equal(words(`${story.contents} ${c.overflowText}`), words(TEXT));
+});
+
+test('Capture: with room for no whole sentence, the cut is between words', async () => {
+  const { c, story } = await capture(TAG_TAKES + 14);
+  assert.equal(story.contents, 'Paragraph 1');
+  assert.equal(words(`${story.contents} ${c.overflowText}`), words(TEXT));
+});
+
+test('Capture: a frame too short for any text and a jump line changes nothing', async () => {
+  const story = fakeStory(TEXT, 30);
+  const frame = fakeFrame(story, 30, '3');
+  const doc = fakeDoc('wv_EXT_121826_A3.indd', 'A3', [story]);
+  fake.app = fakeApp([doc], doc, [frame]);
+  await assert.rejects(id.captureSourceForJump('jumptest', {}), /too short to show the story and a jump line/);
+  assert.equal(story.contents, TEXT);
+  assert.equal(frame.parentPage.tags.length, 0);
 });
 
 test('Capture names the page by its folio, A3, not InDesign\'s "3"', async () => {
@@ -205,7 +234,7 @@ test('Capture names the page by its folio, A3, not InDesign\'s "3"', async () =>
 // ── Drop Jump ─────────────────────────────────────────────────────────
 
 test('Drop Jump prints the folios: "(Continued from Page A3)" and "See JUMPTEST, A10"', async () => {
-  const { c, story: source, doc: a3 } = await capture(PARAS.slice(0, 5).join('\r').length + 1);
+  const { c, story: source, tag, doc: a3 } = await capture(PARAS.slice(0, 5).join('\r').length + 1);
   const destStory = fakeStory('', 1e6);
   const destFrame = fakeFrame(destStory, 1e6, '10');
   const a10 = fakeDoc('wv_EXT_121826_A10.indd', 'A10', [destStory]);
@@ -215,8 +244,9 @@ test('Drop Jump prints the folios: "(Continued from Page A3)" and "See JUMPTEST,
 
   assert.equal(r.destFolio, 'A10');
   assert.equal(r.patchedInDoc, 'wv_EXT_121826_A3.indd');
-  assert.ok(source.contents.endsWith('\r\rSee JUMPTEST, A10'), JSON.stringify(source.contents.slice(-30)));
-  assert.equal(source.overflows, false, 'the patched line is shorter, so it still shows');
+  assert.equal(tag.parentStory.contents, 'See JUMPTEST, A10');
+  assert.equal(source.overflows, false);
+  assert.deepEqual([r.boxDrawn, r.hiddenChars], [false, 0]);
   const [keyword, continued, blank, ...rest] = destStory.contents.split('\r');
   assert.equal(keyword, 'JUMPTEST');
   assert.equal(continued, '(Continued from Page A3)');
@@ -225,28 +255,96 @@ test('Drop Jump prints the folios: "(Continued from Page A3)" and "See JUMPTEST,
   assert.deepEqual(destStory.unhyphenated, [0, 1], 'the header breaks only between words');
 });
 
+test('Drop Jump still finds a jump line at the end of its story, as older pages have it', async () => {
+  const old = fakeStory(`The end.\r\r${LINE}`, 1e6);
+  const a3 = fakeDoc('wv_EXT_121826_A3.indd', 'A3', [old]);
+  const dest = fakeStory('', 1e6);
+  const a10 = fakeDoc('wv_EXT_121826_A10.indd', 'A10', [dest]);
+  fake.app = fakeApp([a3, a10], a10, [fakeFrame(dest, 1e6, '10')]);
+  await id.completeJumpToFrame({ slug: 'JUMPTEST', sourceFolio: 'A3', overflowText: 'More.' }, {});
+  assert.equal(old.contents, 'The end.\r\rSee JUMPTEST, A10');
+});
+
+// A page as Drop Jump sees it with nothing selected. New frames show one
+// character for every 40 square points.
+function openPage(items) {
+  const made = [];
+  const page = {
+    name: '10', bounds: [0, 0, 1500, 792], allPageItems: items, masterPageItems: [], parent: null,
+    marginPreferences: { top: 36, left: 18, bottom: 36, right: 18, columnCount: 6, columnGutter: 9 },
+    textFrames: {
+      add({ geometricBounds, label }) {
+        const story = fakeStory('', 0);
+        const f = Object.assign(fakeFrame(story, 0, '10'), { label, textWrapPreferences: {}, remove() { made.pop(); } });
+        let gb;
+        Object.defineProperty(f, 'geometricBounds', {
+          get: () => gb,
+          set: (v) => { gb = v; story.capacity = Math.floor(((v[2] - v[0]) * (v[3] - v[1])) / 40); },
+        });
+        f.geometricBounds = geometricBounds;
+        made.push(f);
+        return f;
+      },
+    },
+  };
+  return { page, made };
+}
+const solid = (bounds) => ({ geometricBounds: bounds, strokeWeight: 1, strokeColor: { name: 'Black' }, label: 'ad', toString: () => '[object Rectangle]' });
+
+async function dropOn(items, text) {
+  const { page, made } = openPage(items);
+  const doc = { ...fakeDoc('wv_EXT_121826_A10.indd', 'A10', []), pages: { item: () => page } };
+  fake.app = fakeApp([doc], doc, []);
+  const r = await id.completeJumpToFrame({ slug: 'JUMPTEST', sourceFolio: 'A3', overflowText: text }, {});
+  return { r, box: made[0] };
+}
+
+test('Drop Jump with nothing selected draws its own box in the open space, as deep as the text', async () => {
+  const { r, box } = await dropOn([solid([36, 18, 700, 774])], TEXT);
+  assert.equal(r.boxDrawn, true);
+  assert.equal(r.hiddenChars, 0);
+  const [top, left, bottom, right] = box.geometricBounds;
+  assert.deepEqual([top, left, right], [712, 18, 774], 'under the story, all six columns');
+  assert.equal(box.textFramePreferences.textColumnCount, 6);
+  assert.equal(box.parentStory.overflows, false);
+  const needed = (box.parentStory.contents.length * 40) / (right - left);
+  assert.ok(bottom - top - needed < 3, 'no deeper than it needs');
+});
+
+test('Drop Jump says how much does not fit in the space there is', async () => {
+  const { r } = await dropOn([solid([36, 18, 1370, 774])], TEXT);
+  assert.ok(r.hiddenChars > 0);
+});
+
+test('Drop Jump on a full page says so and draws nothing', async () => {
+  const { page, made } = openPage([solid([36, 18, 1464, 774])]);
+  const doc = { ...fakeDoc('wv_EXT_121826_A10.indd', 'A10', []), pages: { item: () => page } };
+  fake.app = fakeApp([doc], doc, []);
+  await assert.rejects(id.completeJumpToFrame({ slug: 'X', overflowText: 'x' }, {}), /no open space on A10/);
+  assert.equal(made.length, 0);
+});
+
 // ── Build's automatic jump ────────────────────────────────────────────
 
-test('Build\'s automatic jump also moves the cut back until its jump line shows', () => {
+test('Build\'s automatic jump makes the same separate jump line', () => {
   const capacity = PARAS.slice(0, 5).join('\r').length + 1;
   const story = fakeStory(TEXT, capacity);
   const frame = fakeFrame(story, capacity, '3');
   const doc = fakeDoc('wv_EXT_121826_A3.indd', 'A3', [story]);
   const overflow = id.captureOverflow(doc, frame, {}, 'council', 'A10');
   assert.equal(story.overflows, false);
-  assert.ok(story.contents.endsWith('\rSee COUNCIL, A10'));
-  const body = story.contents.slice(0, story.contents.lastIndexOf('\rSee COUNCIL, A10'));
-  assert.equal(words(`${body} ${overflow}`), words(TEXT));
+  assert.equal(frame.parentPage.tags[0].parentStory.contents, 'See COUNCIL, A10');
+  assert.equal(words(`${story.contents} ${overflow}`), words(TEXT));
 });
 
-test('Build\'s jump line that cannot be made to show goes in the build summary', () => {
+test('a story with no room for a jump goes in the build summary, whole', () => {
   const story = fakeStory('No sentence ends anywhere in this story at all', 20);
-  const frame = fakeFrame(story, 20, '3');
   const doc = fakeDoc('wv_EXT_121826_A3.indd', 'A3', [story]);
   const summary = [];
-  id.captureOverflow(doc, frame, {}, 'council', 'A11', (line) => summary.push(line));
+  assert.equal(id.captureOverflow(doc, fakeFrame(story, 20, '3'), {}, 'council', 'A11', (line) => summary.push(line)), '');
+  assert.equal(story.contents, 'No sentence ends anywhere in this story at all');
   assert.equal(summary.length, 1);
-  assert.match(summary[0], /^JUMP LINE HIDDEN — "See COUNCIL, A11" is in overset text/);
+  assert.match(summary[0], /^JUMP NOT MADE — .*"See COUNCIL, A11"/);
 });
 
 // ── The jump page Build fills ─────────────────────────────────────────
@@ -432,9 +530,9 @@ test('the panel names the folios: "from A3", "now jumps A3 → A10"', async () =
   assert.equal(store.state.message.text, '“Council story” now jumps A3 → A10 as JUMPTEST.');
 });
 
-test('the panel warns when the jump line could not be made to show', async () => {
+test('the panel warns when text above the jump line does not show', async () => {
   const { store, budget } = budgetWith({ captureSourceForJump: async () => ({ ...captured, turnlineFits: false }) });
   await budget.captureJump();
   assert.equal(store.state.message.kind, 'warning');
-  assert.match(store.state.message.details, /overset text on A3, so it will not print/);
+  assert.match(store.state.message.details, /above the jump line on A3 is in overset text/);
 });

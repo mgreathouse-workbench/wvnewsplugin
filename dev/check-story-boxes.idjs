@@ -1,0 +1,270 @@
+// InDesign check of story boxes, jumps and one-box-per-story snippets
+// (DESIGN-story-placement.md). Run it with dev/check-story-boxes.mjs.
+//
+// It works on new documents made from the template it is given and closes
+// them. PDFs of the pages and a report go in dist/check. The website is not
+// called: story photos are read from disk.
+//
+// InDesign takes a script's access away once it has run to its end, and what
+// comes after an `await` runs after that: pages then read as blank, or InDesign
+// crashes. So check-story-boxes.mjs runs a copy of this file and the plugin with
+// the async and await taken out, from dist/check/run.
+const ID = require('indesign');
+const { app, SaveOptions, MeasurementUnits } = ID;
+const { storage } = require('uxp');
+const fs = require('fs');
+// Results go in files, not in app labels: a label makes InDesign save its whole
+// settings database, which can take most of a minute.
+// Files go through `fs`, whose sync calls work even when InDesign's script
+// timers have stalled; then getEntryWithUrl never answers (seen 2026-12-24).
+let outDir = '';
+const put = (name, text) => fs.writeFileSync(`${outDir}/${name}`, text);
+const progress = async (m) => { try { await put('progress.txt', m); } catch (e) { /* only for looking at */ } };
+const list = (c) => { if (Array.isArray(c)) return c; const o = []; for (let i = 0; i < c.length; i++) o.push(c.item(i)); return o; };
+const r1 = (n) => Math.round(n * 10) / 10;
+const report = { count: 0, steps: [], failures: [], saw: {} };
+const opened = [];
+const kept = new Set();   // left open for the PDFs
+const fail = (w) => report.failures.push(w);
+const near = (a, b, t = 0.6) => Math.abs(a - b) <= t;
+
+const assetsAt = (path) => ({
+  nativePath: path,
+  getEntry: async (name) => assetsAt(`${path}/${name}`),
+  read: async () => fs.readFileSync(path, 'utf8'),
+});
+storage.localFileSystem.getPluginFolder = async () => assetsAt(outDir.replace(/\/dist\/check$/, '/plugin/wvnews-print'));
+
+// The plugin wraps its work in app.doScript for one undo step. This script is
+// one already, so call the function directly.
+app.doScript = (fn, _language, args) => fn(...(args || []));
+
+// A temp folder for the plugin's story photos, for the same reason.
+storage.localFileSystem.getTemporaryFolder = async () => ({
+  nativePath: outDir,
+  createFile: async (name) => ({
+    nativePath: `${outDir}/${name}`,
+    write: async (data) => fs.writeFileSync(`${outDir}/${name}`, data),
+  }),
+});
+
+const words = (s) => String(s).replace(/[\s\u0003]+/g, ' ').trim();
+const PARA = 'The county commission met Tuesday to discuss road repairs and water rates. Residents asked for more time to read the plan. The vote is set for January.';
+const story = (over = {}) => ({
+  id: 'chk', headline: 'Commissioners postpone vote on bridge', deck: 'Neighbors want to read the plan',
+  byline: 'By Jamie Reed, Staff Reporter', bodyText: Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}. ${PARA}`).join('\n\n'), ...over,
+});
+
+async function main(args) {
+  await progress('requires');
+  const api = require('../plugin/wvnews-print/api.js');
+// The photo boxes stay empty here; the script that exports the PDFs fills
+  // them.
+  api.fetchBinary = async () => { throw new Error('placed later'); };
+  const id = require('../plugin/wvnews-print/indesign.js');
+  await progress('files');
+  const tpl = args.template;
+  await progress('ready');
+  const photo = { url: 'https://x.test/photo.jpg', width: 1200, height: 800, caption: 'The old bridge carries 4,000 cars a day.', credit: 'Staff photo by Riley Cole' };
+
+  const fresh = (folio) => {
+    const d = app.open(tpl, true); opened.push(d);
+    while (d.pages.length > 1) d.pages.item(d.pages.length - 1).remove();
+    d.insertLabel('wvnews-folio', folio);
+    d.viewPreferences.horizontalMeasurementUnits = MeasurementUnits.POINTS;
+    d.viewPreferences.verticalMeasurementUnits = MeasurementUnits.POINTS;
+    return d;
+  };
+  const done = async (d, name) => {
+    // A font the Mac lacks would wrap the text differently from the real page.
+    const missing = list(d.fonts).filter((f) => !f.status.equals(ID.FontStatus.INSTALLED)).map((f) => f.name.replace('\t', ' '));
+    report.saw[`${name} fonts`] = list(d.fonts).map((f) => f.name.replace('\t', ' '));
+    if (missing.length) fail(`${name}: missing fonts ${missing.join(', ')}`);
+    d.insertLabel('wvnews-check', name);
+    kept.add(d);
+  };
+  const close = (d) => {
+    if (kept.has(d)) { const k = opened.indexOf(d); if (k >= 0) opened.splice(k, 1); return; }
+    const i = opened.indexOf(d); if (i >= 0) opened.splice(i, 1); d.close(SaveOptions.NO); };
+  const step = async (name, fn) => {
+    // One case per run, so that no run is long.
+    if (report.count++ !== args.only) return;
+    const t = Date.now();
+    await progress(name);
+    try { await fn(); report.steps.push({ name, ms: Date.now() - t }); }
+    catch (e) { const m = String((e && e.stack) || e); report.steps.push({ name, ms: Date.now() - t, error: m }); fail(`${name}: ${m}`); }
+  };
+  // The jump line's rule, above its box, must not touch the text over it.
+  const clearOfRule = (tag, body, what) => {
+    const p = tag.parentStory.paragraphs.item(0);
+    const rule = p.ruleAbove ? tag.lines.item(0).baseline - p.ruleAboveOffset - p.ruleAboveLineWeight : tag.geometricBounds[0];
+    const [, l, foot, r] = tag.geometricBounds;
+    const hit = list(body.lines).filter((n) => n.horizontalOffset >= l - 1 && n.horizontalOffset < r && n.baseline < foot && n.baseline + 2.5 > rule);
+    if (hit.length) fail(`${what}: text at ${r1(hit[0].baseline)} touches the jump line's rule at ${r1(rule)}`);
+  };
+  const byLabel = (page, l) => list(page.allPageItems).find((i) => i.label === l);
+  const styles = (f, n) => list(f.parentStory.paragraphs).slice(0, n).map((p) => p.appliedParagraphStyle.name);
+  const seen = (it) => ({ box: Array.from(it.geometricBounds).map(r1), wrap: String(it.textWrapPreferences.textWrapMode), off: it.textWrapPreferences.textWrapOffset });
+  // Every column's first line starts below `y`.
+  const linesBelow = (f, y, what) => {
+    const bad = list(f.lines).filter((l) => l.baseline < y - 0.5).length;
+    if (bad) fail(`${what}: ${bad} body lines sit above the headline's foot`);
+  };
+  const wrapIs = (it, want, what) => {
+    const o = Array.from(it.textWrapPreferences.textWrapOffset || []);
+    if (o.length !== 4 || !o.every((n, i) => near(n, want[i], 0.05))) fail(`${what} wrap is ${JSON.stringify(o)}, wanted ${want}`);
+  };
+
+  for (const [name, w, over] of [
+    ['draw 4 col, photo', 501, { photo }],
+    ['draw 2 col, three-line headline', 246, { headline: 'Commissioners postpone vote on the bridge until January meeting' }],
+    ['draw 6 col, no title', 756, { byline: 'By Jamie Reed', deck: '' }],
+  ]) {
+    await step(name, async () => {
+      const d = fresh('A3');
+      const page = d.pages.item(0);
+      const b = page.textFrames.add({ geometricBounds: [100, 36, 1000, 36 + w] });
+      app.select(b);
+      const res = await id.placeStoryIntoSelectedFrame(story(over), null);
+      const head = byLabel(page, 'headlineFrame'), body = byLabel(page, 'bodyFrame'), deck = byLabel(page, 'deckFrame');
+      report.saw[name] = { res, head: seen(head), body: seen(body), headLines: head.lines.length, headSize: head.parentStory.pointSize, styles: styles(body, 3), cols: body.textFramePreferences.textColumnCount };
+      if (!near(head.geometricBounds[0], body.geometricBounds[0])) fail(`${name}: body top ${body.geometricBounds[0]} is not the headline's ${head.geometricBounds[0]}`);
+      if (head.overflows) fail(`${name}: the headline is cut off`);
+      linesBelow(body, (deck || head).geometricBounds[2], name);
+      wrapIs(head, [0, 0, 0, 0], `${name} headline`);
+      const want = over.byline ? ['BY1 Byline 1', 'BCJ Body Copy Justified'] : ['BY1 Byline 1', 'BY2 Byline 2', 'BCJ Body Copy Justified'];
+      if (JSON.stringify(styles(body, want.length)) !== JSON.stringify(want)) fail(`${name}: styles ${styles(body, 3)}`);
+      if (over.photo) {
+        const cap = byLabel(page, 'captionFrame'), pic = byLabel(page, 'photoFrame');
+        report.saw[name].cap = { ...seen(cap), text: cap.parentStory.contents, styles: styles(cap, 2) }; report.saw[name].pic = seen(pic);
+        wrapIs(pic, [0, 0, 3, 0], 'photo'); wrapIs(cap, [0, 0, 12, 0], 'cutline');
+        if (byLabel(page, 'creditFrame')) fail('the credit has its own box');
+        if (cap.overflows) fail('cutline overset');
+      }
+      await done(d, name.replace(/[ ,]+/g, '-'));
+      close(d);
+    });
+  }
+
+  await step('auto-paginate block', async () => {
+    const d = fresh('A3');
+    const page = d.pages.item(0);
+    const r = await id.placeAndBindStoryBlock('4col_story_1photo_1mug', story({ photo }), { x: 36, y: 100 }, null);
+    const items = list(page.allPageItems).filter((i) => { try { return i.extractLabel('wvnews-asset-id') === 'chk'; } catch (e) { return false; } });
+    const texts = items.filter((i) => i.parentStory);
+    const head = texts.find((i) => i.parentStory.contents.startsWith('Commissioners'));
+    const body = texts.find((i) => i.parentStory.contents.startsWith('By Jamie'));
+    report.saw.block = { grouped: r.grouped, note: r.groupNote, bound: r.framesBound, head: head && seen(head), body: body && seen(body), styles: body && styles(body, 3), texts: texts.map((t) => String(t.parentStory.contents).slice(0, 70)) };
+    if (!body || !head) { fail('block: no byline in the body, or no headline'); return; }
+    if (head.geometricBounds[2] - head.geometricBounds[0] > 48 * 1.2 * head.lines.length + 20) fail(`block: the headline box is ${r1(head.geometricBounds[2] - head.geometricBounds[0])} deep for ${head.lines.length} lines`);
+    if (body.geometricBounds[0] > head.geometricBounds[0] + 0.6) fail('block: the body starts below the headline');
+    if (JSON.stringify(styles(body, 3)) !== JSON.stringify(['BY1 Byline 1', 'BY2 Byline 2', 'BCJ Body Copy Justified'])) fail(`block: styles ${styles(body, 3)}`);
+    if (!texts.some((t) => /Riley Cole/.test(t.parentStory.contents) && /old bridge/.test(t.parentStory.contents))) fail('block: cutline and credit do not share a box');
+    await done(d, 'block'); close(d);
+  });
+
+  // ── Jumps ──
+  const jumpFrom = async (name, w, cover) => {
+    const src = fresh('A3');
+    const sp = src.pages.item(0);
+    const text = story().bodyText.split('\n\n').join('\r');
+    const f = sp.textFrames.add({ geometricBounds: [100, 36, 420, 36 + w], label: 'story' });
+    f.textFramePreferences.textColumnCount = Math.round((w + 9) / 127.5);
+    f.textFramePreferences.textColumnGutter = 9;
+    f.parentStory.contents = text;
+    if (cover) {   // an ad over the foot of the frame, with its wrap
+      const ad = sp.rectangles.add({ geometricBounds: [340, 36, 420, 36 + w] });
+      ad.textWrapPreferences.textWrapMode = ID.TextWrapModes.BOUNDING_BOX_TEXT_WRAP;
+      ad.textWrapPreferences.textWrapOffset = [12, 12, 12, 12];
+    }
+    app.select(f);
+    const c = await id.captureSourceForJump('council', null);
+    const tag = byLabel(sp, 'turnlineFrame');
+    report.saw[name] = { tag: tag && seen(tag), text: tag && tag.parentStory.contents, style: tag && styles(tag, 1), fits: c.turnlineFits, chars: c.overflowChars, lastLine: r1(f.lines.lastItem().baseline) };
+    if (!tag) { fail(`${name}: no jump line`); return { src, c, f, text }; }
+    if (f.overflows) fail(`${name}: the story is overset`);
+    clearOfRule(tag, f, name);
+    if (tag.overflows || !tag.lines.length) fail(`${name}: the jump line does not show`);
+    if (cover && tag.geometricBounds[2] > 330) fail(`${name}: the jump line is on the ad, foot ${tag.geometricBounds[2]}`);
+    if (words(`${f.parentStory.contents} ${c.overflowText}`) !== words(text)) fail(`${name}: text lost or repeated`);
+    return { src, c, f, tag, text };
+  };
+  await step('capture above an ad', async () => { const j = await jumpFrom('capture above an ad', 501, true); await done(j.src, 'capture-ad'); close(j.src); });
+  // Two cases each from here. `keep` leaves a page open for the next case,
+  // which finds it with `keptDoc`.
+  const keep = (d, name, data) => { d.insertLabel('wvnews-check', name); d.insertLabel('chk-data', JSON.stringify(data)); kept.add(d); close(d); };
+  const keptDoc = (name) => list(app.documents).find((d) => d.extractLabel('wvnews-check') === name);
+  const dataOf = (d) => JSON.parse(d.extractLabel('chk-data'));
+  await step('jump: capture on A3', async () => {
+    const { src, c, text } = await jumpFrom('jump: capture on A3', 501, false);
+    keep(src, 'jump-source', { c, text });
+  });
+  await step('jump: drop on A10', async () => {
+    const src = keptDoc('jump-source');
+    const { c, text } = dataOf(src);
+    const sp = src.pages.item(0);
+    const tag = byLabel(sp, 'turnlineFrame'), f = byLabel(sp, 'story');
+    const dst = fresh('A10');
+    const dp = dst.pages.item(0);
+    const block = dp.rectangles.add({ geometricBounds: [36, 18, 500, 774], label: 'ad' });
+    block.strokeWeight = 1; block.strokeColor = dst.swatches.itemByName('Black');
+    const r = await id.completeJumpToFrame({ ...c }, null);
+    const box = byLabel(dp, 'jumpFrame');
+    report.saw.drop = { r, box: box && seen(box), cols: box && box.textFramePreferences.textColumnCount, styles: box && styles(box, 5), page: Array.from(dp.bounds).map(r1), tag: tag.parentStory.contents, tagStyle: styles(tag, 1) };
+    if (!box) { fail('drop: no box'); return; }
+    if (box.overflows || r.hiddenChars) fail('drop: the text does not all show');
+    if (tag.parentStory.contents !== 'See COUNCIL, A10') fail(`drop: the jump line says ${tag.parentStory.contents}`);
+    const [kw, from, , ...rest] = box.parentStory.contents.split('\r');
+    if (kw !== 'COUNCIL' || from !== '(Continued from Page A3)') fail(`drop: headed ${kw} / ${from}`);
+    if (words(`${f.parentStory.contents} ${rest.join(' ')}`) !== words(text)) fail('drop: the two pages do not add up to the story');
+    // The tag moves by itself.
+    const was = Array.from(tag.geometricBounds); tag.move(undefined, [0, -5]);
+    if (!near(tag.geometricBounds[0], was[0] - 5)) fail('the jump line does not move by itself');
+    await done(dst, 'jump-dest'); close(dst);
+  });
+
+  // ── One box per story ──
+  await step('snippet: story 1', async () => {
+    const d = fresh('A3');
+    const page = d.pages.item(0);
+    const black = d.swatches.itemByName('Black');
+    const one = page.textFrames.add({ geometricBounds: [100, 18, 760, 519], label: 'story-1' });
+    const two = page.textFrames.add({ geometricBounds: [100, 528, 760, 774], label: 'story-2' });
+    two.strokeWeight = 1; two.strokeColor = black; two.textFramePreferences.insetSpacing = [9, 9, 9, 9];
+    for (const b of [one, two]) b.insertLabel('wvnews.snippet', 'chk');
+    const queue = [], diag = [];
+    await id.placeStoryAsset(page, page.parent, { ...story({ photo }), frameKey: 'story-1' }, null, { folio: 'A3', diag, jumpQueue: queue, jumpFolio: 'A10' });
+    keep(d, 'build', { queue, diag });
+  });
+  await step('snippet: story 2', async () => {
+    const d = keptDoc('build');
+    const page = d.pages.item(0);
+    const { queue, diag } = dataOf(d);
+    const one = byLabel(page, 'story-1'), two = byLabel(page, 'story-2');
+    await id.placeStoryAsset(page, page.parent, { ...story({ id: 'two', headline: 'School board sets budget', deck: '', byline: 'By Pat Lee' }), frameKey: 'story-2' }, null, { folio: 'A3', diag, jumpQueue: queue, jumpFolio: 'A10' });
+    const labels = list(page.allPageItems).map((i) => i.label).filter(Boolean);
+    const h1 = byLabel(page, 'headline-1'), h2 = byLabel(page, 'headline-2');
+    report.saw.build = { labels, diag, queued: queue.map((q) => [q.slug, q.text.length]), one: seen(one), two: seen(two), h1: h1 && seen(h1), h2: h2 && seen(h2), s1: styles(one, 3), s2: styles(two, 3) };
+    if (!h1 || !h2 || !byLabel(page, 'photo-1') || !byLabel(page, 'imagecaption-1')) { fail(`build: boxes ${labels}`); return; }
+    if (h1.parentStory.contents === h2.parentStory.contents) fail('build: one story landed on the other');
+    linesBelow(one, h1.geometricBounds[2], 'build story 1'); linesBelow(two, h2.geometricBounds[2], 'build story 2');
+    if (one.overflows || two.overflows) fail('build: a story is overset');
+    for (const tag of list(page.allPageItems).filter((t) => t.label === 'turnlineFrame')) clearOfRule(tag, tag.geometricBounds[1] < 528 ? one : two, 'build');
+    if (queue.length !== 2) fail(`build: ${queue.length} of 2 stories jumped`);
+    if (diag.length) fail(`build said: ${diag.join(' / ')}`);
+    await done(d, 'build'); close(d);
+  });
+}
+
+(async () => {
+  try {
+    const args = require('../../args.js');
+    outDir = args.outDir;
+    await main(args);
+  } catch (e) { fail(String((e && e.stack) || e)); }
+  for (const d of opened.slice()) { try { d.close(SaveOptions.NO); } catch (e) { /* closed */ } }
+  await progress('finished');
+  let text;
+  try { text = JSON.stringify(report); } catch (e) { text = JSON.stringify({ steps: report.steps, failures: [...report.failures, `report: ${e}`], saw: {} }); }
+  await put('result.json', text);
+})();

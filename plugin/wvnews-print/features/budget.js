@@ -129,7 +129,7 @@ function createBudget(ctx) {
 
       await ctx.pages.ensureFront(folio, progress);
       progress(`placing ${fmt.plural(stories.length, 'story', 'stories')}`);
-      const result = await id.autoPaginatePage(profile, folio, stories);
+      const result = await id.autoPaginatePage(profile, folio, stories, store.state.budget.styleMap);
 
       const docName = safe(() => id.activeDocument().name, '');
       for (const p of result.placements) {
@@ -199,7 +199,12 @@ function createBudget(ctx) {
       const bound = result.framesBound || [];
       await record(a, result, `story:${bound.join(',')}`);
       await fetchInto();
-      return { text: `Built “${a.headline}” in ${fmt.plural(bound.length, 'frame')}.`, details: bound.join(', ') };
+      const warnings = result.warnings || [];
+      return {
+        kind: warnings.length ? 'warning' : 'success',
+        text: `Built “${a.headline}” in ${fmt.plural(bound.length, 'frame')}.`,
+        details: warnings.length ? warnings.join('\n') : bound.join(', '),
+      };
     });
   }
 
@@ -292,11 +297,11 @@ function createBudget(ctx) {
       // overset after giving up every sentence it could (a very short frame).
       const shows = c.turnlinePlaced && c.turnlineFits !== false;
       let details = '';
-      if (!c.turnlinePlaced) details = 'The jump line could not be added to the end of the source frame. Add it by hand.';
-      else if (!shows) details = `The jump line is in overset text on ${from}, so it will not print. Make the frame taller or cut the story above it.`;
+      if (!c.turnlinePlaced) details = 'The jump line could not be added to the page. Add it by hand.';
+      else if (!shows) details = `Some of the story above the jump line on ${from} is in overset text, so it will not print. Make the frame taller.`;
       return {
         kind: shows ? 'success' : 'warning',
-        text: `Captured ${Number(c.overflowChars).toLocaleString()} characters from ${from}. Open the destination page, select its body frame, and click Drop Jump.`,
+        text: `Captured ${Number(c.overflowChars).toLocaleString()} characters from ${from}. Open the destination page and click Drop Jump.`,
         details,
       };
     });
@@ -316,10 +321,13 @@ function createBudget(ctx) {
       });
       persist.pendingJump = null;
       store.set({ pendingJump: null });
+      const notes = [];
+      if (r.hiddenChars > 0) notes.push(`${Number(r.hiddenChars).toLocaleString()} characters do not fit in the box. Make it bigger, or cut the story.`);
+      if (!r.patchedInDoc) notes.push('The source turnline still reads [DESTPAGE] — its document was not open.');
       return {
-        kind: r.patchedInDoc ? 'success' : 'warning',
+        kind: notes.length ? 'warning' : 'success',
         text: `“${pending.headline}” now jumps ${pending.sourceFolio || pending.sourcePage} → ${r.destFolio || r.destPage} as ${pending.slug}.`,
-        details: r.patchedInDoc ? '' : 'The source turnline still reads [DESTPAGE] — its document was not open.',
+        details: notes.join('\n'),
       };
     });
   }
