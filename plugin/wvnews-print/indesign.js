@@ -1960,7 +1960,7 @@ async function placeStoryIntoSelectedFrame(story, styleMap) {
               label,
             });
             if (contents != null && contents !== '') {
-              tf.parentStory.contents = String(contents);
+              tf.parentStory.contents = storyFieldText(label.replace('Frame', ''), contents);
             }
             applyTextWrap(tf);
             y += h + (opts.noGapAfter ? 0 : GAP);
@@ -2050,7 +2050,7 @@ async function placeStoryIntoSelectedFrame(story, styleMap) {
             // element.
             const parts = [];
             if (bylineText) parts.push(bylineText);
-            parts.push(bodyText);
+            parts.push(storyFieldText('body', bodyText));
             bodyFrame.parentStory.contents = parts.join('\r');
           }
           created.body = bodyFrame;
@@ -2182,8 +2182,7 @@ async function flowCombinedStoryStream(frame, story, styleMap, opts = {}) {
   const regions = [];   // { text, styleKey }
   function add(text, styleKey) {
     if (text == null || text === '') return;
-    const paras = String(text).split(/\r?\n+/).filter(p => p.trim() !== '');
-    for (const p of paras) regions.push({ text: p, styleKey });
+    for (const p of storyParagraphs(storyFieldText(styleKey, text))) regions.push({ text: p, styleKey });
   }
 
   // When called for a labeled `storyFrame` (multi-frame layout where
@@ -2941,7 +2940,7 @@ async function flowIntoFrame(frame, bindKind, value, styleHint, styleMap, story)
   }
   if (frame.parentStory) {
     frame.parentStory.contents = '';
-    frame.parentStory.contents = String(value);
+    frame.parentStory.contents = storyFieldText(bindKind, value);
     const styleName = styleHint || (styleMap && styleMap.paragraph && styleMap.paragraph[bindKind]);
     if (styleName) applyParagraphStyle(frame.parentStory, styleName);
   }
@@ -3076,11 +3075,11 @@ async function autoPaginatePage(pubProfile, pageRole, stories) {
 // budget story object. Established by TownNews TCMS and being kept
 // post-migration — see assets/README.md.
 const STORY_BLOCK_PLACEHOLDERS = {
-  'print_headline':    (s) => s.headline || '',
-  'print_subheadline': (s) => s.deck || s.subheadline || '',
+  'print_headline':    (s) => storyFieldText('headline', s.headline),
+  'print_subheadline': (s) => storyFieldText('deck', s.deck || s.subheadline),
   'nameline':          (s) => splitBylineByCommas(s.byline) || '',
-  'caption':           (s) => s.photo?.caption || s.image?.caption || '',
-  'main story':        (s) => s.bodyText || s.bodyHtml || '',
+  'caption':           (s) => storyFieldText('caption', s.photo?.caption || s.image?.caption),
+  'main story':        (s) => storyFieldText('body', s.bodyText || s.bodyHtml),
 };
 
 // Available Story Block sizes — keys match filenames in
@@ -3586,6 +3585,23 @@ function applyTextWrap(frame, offsetPt = 6) {
   }
 }
 
+// Story text without soft returns. The website sends '\n\n' between
+// paragraphs and '\n' for a <br>, and InDesign reads every '\n' as a forced
+// line break (Shift+Return). Poured in raw, a whole story is one paragraph,
+// and a paragraph style clicked on any part of it restyles all of it.
+const LINE_BREAKS = /[\r\n\v\u2028\u2029]+/;
+
+function storyParagraphs(text) {
+  return String(text == null ? '' : text).split(LINE_BREAKS).map(p => p.trim()).filter(Boolean);
+}
+
+// Fields that are one paragraph by nature: a break in them becomes a space.
+const ONE_PARAGRAPH = /^(kicker|headline|deck|dateline|section|caption\d?|credit)$/;
+
+function storyFieldText(field, value) {
+  return storyParagraphs(value).join(ONE_PARAGRAPH.test(field) ? ' ' : '\r');
+}
+
 // Normalize a byline string into multi-paragraph form, splitting on
 // commas. Convention from the Exponent stylesheet: "By Jamie Reed,
 // Staff Reporter" → paragraph 0 "By Jamie Reed" (BY1 Byline 1),
@@ -3594,7 +3610,7 @@ function applyTextWrap(frame, offsetPt = 6) {
 function splitBylineByCommas(byline) {
   if (!byline) return '';
   return String(byline)
-    .split(/[,\r\n]+/)
+    .split(/[,\r\n\v\u2028\u2029]+/)
     .map(s => s.trim())
     .filter(Boolean)
     .join('\r');
@@ -4871,8 +4887,8 @@ function setFieldText(doc, frame, value) {
 function flowCaptionCredit(doc, frame, caption, credit, capStyle, credStyle) {
   if (!frame || !frame.parentStory) return;
   const parts = [];
-  if (caption) parts.push({ text: String(caption), style: capStyle });
-  if (credit)  parts.push({ text: String(credit),  style: credStyle });
+  if (caption) parts.push({ text: storyFieldText('caption', caption), style: capStyle });
+  if (credit)  parts.push({ text: storyFieldText('credit', credit),  style: credStyle });
   if (!parts.length) return;
   try {
     frame.parentStory.contents = '';
@@ -5098,7 +5114,7 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
   // box (if present) so callers can tell whether the box exists.
   const setField = (field, value) => {
     const f = findField(field);
-    if (f) setFieldText(doc, f, value);
+    if (f) setFieldText(doc, f, storyFieldText(field, value));
     return f;
   };
   const placePhoto = async () => {
@@ -5176,8 +5192,7 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
     if (bodyBox && bodyBox.parentStory) {
       const ncol = applyAutoColumns(doc, bodyBox);
       // Build the flowed paragraphs: optionally [byline paras…] then body.
-      const bodyParas = String(asset.bodyText || asset.body || '')
-        .split(/\r?\n+/).filter(p => p.trim());
+      const bodyParas = storyParagraphs(asset.bodyText || asset.body);
       let bylineParaCount = 0;
       let flowed = bodyParas;
       if (!bylineBox && asset.byline) {
