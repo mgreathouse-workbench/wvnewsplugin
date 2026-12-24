@@ -67,7 +67,8 @@ wrap pushes the body text below it.
 Source: the old Blox blocks in `assets/snippets/story-blocks/`.
 
 **1d. Cutline and credit in one box.** Use `flowCaptionCredit`, which Build already uses, in the
-other two routes. A story with only a credit still gets the box.
+other two routes. A story with only a credit still gets the box. The credit is the top line,
+above the cutline (Michael, 2026-12-24).
 
 **1e. Byline.** One helper for all routes: first line `BY1 Byline 1`, the rest `BY2 Byline 2`,
 using those names when the style map has none. In auto-paginate the byline goes at the top of the

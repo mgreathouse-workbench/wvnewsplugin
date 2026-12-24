@@ -98,7 +98,7 @@ Story Block snippets carry **named placeholder text** that the plugin replaces a
 | `print_headline` | `story.headline` |
 | `print_subheadline` | `story.deck` |
 | `nameline` | Emptied: the name under a mug, typed by hand |
-| `caption` | `story.photo.caption`, then `story.photo.credit` |
+| `caption` | `story.photo.credit`, then `story.photo.caption` |
 | `main story` | `story.byline`, then `story.bodyText` |
 
 This pattern was established by TownNews TCMS and is being **kept** for the new system — it's a clean design.

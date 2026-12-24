@@ -121,6 +121,6 @@ test('Build Pages: separate frames, and a cutline with its credit', async () => 
   await placeStoryAsset(page, null, {
     ...STORY, byline: '', photo: { caption: 'The bridge\nin 2024.', credit: 'Staff\nphoto' },
   }, STYLES, { folio: 'A9', diag: [] });
-  assert.deepEqual(frames.map(text), [HEADLINE, DECK, BODY, 'The bridge in 2024.\rStaff photo']);
-  assert.deepEqual([0, 1].map((i) => frames[3].parentStory.paragraphs.item(i).style), ['IMU', 'IMR']);
+  assert.deepEqual(frames.map(text), [HEADLINE, DECK, BODY, 'Staff photo\rThe bridge in 2024.']);
+  assert.deepEqual([0, 1].map((i) => frames[3].parentStory.paragraphs.item(i).style), ['IMR', 'IMU']);
 });

@@ -141,6 +141,7 @@ async function main(args) {
         wrapIs(pic, [0, 0, 3, 0], 'photo'); wrapIs(cap, [0, 0, 12, 0], 'cutline');
         if (byLabel(page, 'creditFrame')) fail('the credit has its own box');
         if (cap.overflows) fail('cutline overset');
+        if (!/^Staff photo by Riley Cole\r/.test(cap.parentStory.contents)) fail('the credit is not at the top of the cutline');
       }
       await done(d, name.replace(/[ ,]+/g, '-'));
       close(d);
@@ -160,7 +161,7 @@ async function main(args) {
     if (head.geometricBounds[2] - head.geometricBounds[0] > 48 * 1.2 * head.lines.length + 20) fail(`block: the headline box is ${r1(head.geometricBounds[2] - head.geometricBounds[0])} deep for ${head.lines.length} lines`);
     if (body.geometricBounds[0] > head.geometricBounds[0] + 0.6) fail('block: the body starts below the headline');
     if (JSON.stringify(styles(body, 3)) !== JSON.stringify(['BY1 Byline 1', 'BY2 Byline 2', 'BCJ Body Copy Justified'])) fail(`block: styles ${styles(body, 3)}`);
-    if (!texts.some((t) => /Riley Cole/.test(t.parentStory.contents) && /old bridge/.test(t.parentStory.contents))) fail('block: cutline and credit do not share a box');
+    if (!texts.some((t) => /Riley Cole\r.*old bridge/.test(t.parentStory.contents))) fail('block: the credit is not at the top of the cutline');
     await done(d, 'block'); close(d);
   });
 
