@@ -155,7 +155,7 @@ async function main(args) {
     const texts = items.filter((i) => i.parentStory);
     const head = texts.find((i) => i.parentStory.contents.startsWith('Commissioners'));
     const body = texts.find((i) => i.parentStory.contents.startsWith('By Jamie'));
-    report.saw.block = { grouped: r.grouped, note: r.groupNote, bound: r.framesBound, head: head && seen(head), body: body && seen(body), styles: body && styles(body, 3), texts: texts.map((t) => String(t.parentStory.contents).slice(0, 70)) };
+    report.saw.block = { bound: r.framesBound, head: head && seen(head), body: body && seen(body), styles: body && styles(body, 3), texts: texts.map((t) => String(t.parentStory.contents).slice(0, 70)) };
     if (!body || !head) { fail('block: no byline in the body, or no headline'); return; }
     if (head.geometricBounds[2] - head.geometricBounds[0] > 48 * 1.2 * head.lines.length + 20) fail(`block: the headline box is ${r1(head.geometricBounds[2] - head.geometricBounds[0])} deep for ${head.lines.length} lines`);
     if (body.geometricBounds[0] > head.geometricBounds[0] + 0.6) fail('block: the body starts below the headline');
@@ -170,14 +170,17 @@ async function main(args) {
   const weekday = ['A', 'B'].flatMap((l) => Array.from({ length: 10 }, (_, i) => `${l}${i + 1}`));
   const HEADS = ['Commissioners postpone vote on bridge', 'Lawmakers hear plan to reform school aid', 'Harrison Chamber presents nearly $6,000 to hospital',
     'Two men arrested on charge of possession', 'Council reflects on progress, lists priorities for next year', 'Mosaic found where Aristotle taught'];
-  for (const [folio, count, snippet, ad] of [
+  for (const [folio, count, snippet, ad, second] of [
     ['A1', 6, 'a1daily.idms', [1318, 18, 1420, 774]],
     ['A2', 2, 'a2.idms', null],
+    ['A2', 4, 'a2.idms', [1290, 145.5, 1508, 646.5], 'Calendar of Events for Friday'],
+    ['A3', 7, '', [1100, 18, 1508, 774]],
     ['A3', 4, '', [1100, 18, 1508, 774]],
     ['A5', 3, '', [900, 400.5, 1508, 774]],
     ['A8', 4, 'opinion.idms', null],
     ['A9', 3, 'stocks_daily.idms', null],
     ['B1', 4, 'sports.idms', [1370, 18, 1508, 774]],
+    ['B1', 7, 'sports.idms', [1370, 18, 1508, 774]],
   ]) {
     await step(`paginate ${folio}, ${count} stories`, async () => {
       const d = fresh(folio);
@@ -189,10 +192,10 @@ async function main(args) {
       const was = list(page.allPageItems).filter((i) => !/^(Group|Image|PDF|EPS|Graphic)/.test(String(i.constructor && i.constructor.name)))
         .filter((i) => { try { return i.parentStory ? i.parentStory.characters.length > 0 : (i.allGraphics && i.allGraphics.length > 0) || i.label; } catch (e) { return false; } })
         .map((i) => Array.from(i.geometricBounds));
-      const stories = HEADS.slice(0, count).map((headline, i) => story({ id: `chk-${i}`, headline, deck: i % 2 ? '' : 'Neighbors want to read the plan', photo: i % 2 ? null : photo }));
+      const stories = Array.from({ length: count }, (_, i) => (i === 1 && second) || HEADS[i % HEADS.length]).map((headline, i) => story({ id: `chk-${i}`, headline, deck: i % 2 ? '' : 'Neighbors want to read the plan', photo: i % 2 ? null : photo }));
       const r = await id.autoPaginatePage('exponent-daily', folio, stories, null, { folios: weekday });
       const again = await id.autoPaginatePage('exponent-daily', folio, stories, null, { folios: weekday });
-      const boxes = r.placements.map((p) => ({ id: p.position.id, box: p.position.bounds.map(r1), placed: p.placed, error: p.error, grouped: p.grouped, note: p.groupNote, over: p.over, warnings: p.warnings }));
+      const boxes = r.placements.map((p) => ({ id: p.position.id, box: p.position.bounds.map(r1), placed: p.placed, error: p.error, over: p.over, warnings: p.warnings }));
       report.saw[`paginate ${folio}`] = { boxes, unplaced: r.unplaced.map((u) => [u.story.headline, u.reason]), page: Array.from(page.bounds).map(r1), margins: [page.marginPreferences.top, page.marginPreferences.left, page.marginPreferences.bottom, page.marginPreferences.right].map(r1) };
       for (const p of r.placements) {
         const frames = list(page.allPageItems).filter((i) => mine(i) && i.extractLabel('wvnews-asset-id') === p.story.id);
@@ -200,6 +203,7 @@ async function main(args) {
         if (!head || head.overflows) fail(`paginate ${folio}: "${p.story.headline}" lost its headline`);
         if ((p.warnings || []).some((w) => /NOT SHOWING|CUT OFF/.test(w))) fail(`paginate ${folio}: ${p.warnings.join(' / ')}`);
       }
+      if (list(page.allPageItems).some((i) => mine(i) && String(i.parent.constructor.name) === 'Group')) fail(`paginate ${folio}: a story is grouped`);
       if (r.successCount !== count) fail(`paginate ${folio}: ${r.successCount} of ${count} placed`);
       if (again.placements.length) fail(`paginate ${folio}: a second go placed the stories twice`);
       const at = stories.map((s) => list(page.allPageItems).filter((i) => mine(i) && i.extractLabel('wvnews-asset-id') === s.id).map((i) => Array.from(i.geometricBounds)))
@@ -209,7 +213,7 @@ async function main(args) {
         at.slice(i + 1).forEach((b, j) => { if (over(a, b)) fail(`paginate ${folio}: story ${i + 1} is on story ${i + j + 2}`); });
         for (const b of was) if (b[2] - b[0] < 1400 && over(a, b)) fail(`paginate ${folio}: story ${i + 1} ${a.map(r1)} is on something already there ${b.map(r1)}`);
       });
-      await done(d, `paginate-${folio}`); close(d);
+      await done(d, `paginate-${folio}-${count}`); close(d);
     });
   }
 

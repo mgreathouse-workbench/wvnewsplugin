@@ -147,20 +147,16 @@ function createBudget(ctx) {
         }).catch(() => { /* the page is right; the tracker catches up on the next load */ });
       }
 
-      // Each placed story is grouped; one that could not be says why.
-      const ungrouped = result.placements.filter((p) => p.placed && p.grouped === false);
       const lines = result.placements.map((p) =>
         `${p.placed ? '✓' : '✗'} ${p.position.id} — ${p.story.headline}`
         + `${p.over ? ` — ${p.over} characters do not fit: jump or trim it` : ''}`
-        + `${p.error ? ` — ${p.error}` : ''}`
-        + `${p.placed && p.grouped === false ? ` — left ungrouped: ${p.groupNote || 'no reason given'}` : ''}`);
+        + `${p.error ? ` — ${p.error}` : ''}`);
       for (const u of result.unplaced || []) lines.push(`· skipped “${u.story.headline}” — ${u.reason}`);
       for (const p of result.placements) for (const w of p.warnings || []) lines.push(`! ${w}`);
 
       try { await fetchInto(); } catch { /* the placement stands; badges refresh next load */ }
-      const text = `Placed ${result.successCount} of ${fmt.plural(result.totalStories, 'story', 'stories')} on ${folio}.`
-        + (ungrouped.length ? ` ${ungrouped.length === 1 ? 'One was' : `${ungrouped.length} were`} left ungrouped — see Details.` : '');
-      const complete = result.successCount === result.totalStories && !ungrouped.length;
+      const text = `Placed ${result.successCount} of ${fmt.plural(result.totalStories, 'story', 'stories')} on ${folio}.`;
+      const complete = result.successCount === result.totalStories;
       return { kind: complete ? 'success' : 'warning', text, details: lines.join('\n') };
     });
   }
@@ -224,10 +220,8 @@ function createBudget(ctx) {
       await record(a, null, `block:${blockId}:${(result.framesBound || []).join(',')}`);
       await fetchInto();
       const bound = result.framesBound || [];
-      const ungrouped = result.grouped === false ? `Left ungrouped: ${result.groupNote || 'no reason given'}` : '';
       return bound.length
-        ? { kind: ungrouped ? 'warning' : 'success', text: `Placed ${blockId} for “${a.headline}”.`,
-          details: [`Filled: ${bound.join(', ')}`, ungrouped].filter(Boolean).join('\n') }
+        ? { kind: 'success', text: `Placed ${blockId} for “${a.headline}”.`, details: `Filled: ${bound.join(', ')}` }
         : { kind: 'warning', text: `Placed ${blockId}, but none of its placeholders matched this story.` };
     });
   }
