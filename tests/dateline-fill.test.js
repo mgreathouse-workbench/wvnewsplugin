@@ -114,7 +114,7 @@ function header(parts, style = 'DatelineLeft') {
   return { parentStory: story, reads: () => cells.map((c) => (typeof c === 'string' ? c : c.pageNumber ? '<n>' : `{${c.variable}}`)).join('') };
 }
 
-function stamp(frames) {
+function stamp(frames, editionDate = '2026-12-30') {
   const none = { length: 0, item: () => null };
   const doc = {
     textVariables: { itemByName: () => ({ isValid: false }), add: () => ({ variableOptions: {} }) },
@@ -124,7 +124,7 @@ function stamp(frames) {
     insertLabel() {},
   };
   const diag = [];
-  stampFolio(doc, 'A3', { editionDate: '2026-12-30' }, diag);
+  stampFolio(doc, 'A3', { editionDate }, diag);
   return diag;
 }
 
@@ -171,4 +171,47 @@ test('words with no date in a date style: kept, and the report quotes them', () 
   const diag = stamp([frame]);
   assert.equal(frame.reads(), 'DATE GOES HERE');
   assert.deepEqual(diag, ['DATE NOT FILLED IN — "DATE GOES HERE" on A3 is in a date style, and the plugin finds no date in it. Check the date on this page.']);
+});
+
+const SAT = 'Saturday, December 12, 2026';
+const SUN = 'Sunday, December 13, 2026';
+
+test('Weekend: both days are filled in, from variables or typed out', () => {
+  const frames = [
+    header([{ variable: SAT }, ' - ', { variable: SUN }]),
+    header([`${SAT} - ${SUN}`]),
+    header([{ variable: SAT }, ' - ', SUN]),
+  ];
+  assert.deepEqual(stamp(frames, '2026-12-26'), []);
+  for (const f of frames) assert.equal(f.reads(), 'Saturday, December 26, 2026 - Sunday, December 27, 2026');
+  stamp(frames, '2027-01-02'); // a second build finds both typed out
+  for (const f of frames) assert.equal(f.reads(), 'Saturday, January 2, 2027 - Sunday, January 3, 2027');
+});
+
+test('Weekend: the second day runs over the end of a month or a year', () => {
+  for (const [day, reads] of [
+    ['2026-10-31', 'Saturday, October 31, 2026 - Sunday, November 1, 2026'],
+    ['2022-12-31', 'Saturday, December 31, 2022 - Sunday, January 1, 2023'],
+    ['2028-02-28', 'Monday, February 28, 2028 - Tuesday, February 29, 2028'],
+  ]) {
+    const frame = header([{ variable: SAT }, ' - ', { variable: SUN }]);
+    stamp([frame], day);
+    assert.equal(frame.reads(), reads);
+  }
+  // The old dates in the frame may straddle a year too.
+  const old = header([{ variable: 'Saturday, December 31, 2022' }, ' - ', { variable: 'Sunday, January 1, 2023' }]);
+  stamp([old], '2026-12-26');
+  assert.equal(old.reads(), 'Saturday, December 26, 2026 - Sunday, December 27, 2026');
+});
+
+test('Weekend: a page number beside the two days is kept', () => {
+  const frame = header(['Page ', { pageNumber: true }, ' — ', { variable: SAT }, ' - ', { variable: SUN }]);
+  assert.deepEqual(stamp([frame], '2026-12-26'), []);
+  assert.equal(frame.reads(), 'Page <n> — Saturday, December 26, 2026 - Sunday, December 27, 2026');
+});
+
+test('two dates that are not neighboring days are still filled as one', () => {
+  for (const second of [SAT, 'Sunday, December 20, 2026']) {
+    assert.deepEqual(dateFill({ text: '\u0018 - \u0018', variables: [{ at: 0, shows: SAT }, { at: 4, shows: second }] }), { how: 'whole' });
+  }
 });

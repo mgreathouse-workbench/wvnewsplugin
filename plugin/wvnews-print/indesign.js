@@ -3920,9 +3920,8 @@ function stampFolio(doc, folio, edition, diag) {
   // (dateline-fill.js).
   if (edition && edition.editionDate) {
     const d2 = new Date(`${edition.editionDate}T00:00:00Z`);
-    const longDate = !isNaN(d2.getTime())
-      ? `${d2.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })}, ${d2.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}`
-      : edition.editionDate;
+    const longDay = (d) => `${d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })}, ${d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}`;
+    const longDate = !isNaN(d2.getTime()) ? longDay(d2) : edition.editionDate;
     const isDateStyle = (nm) => /dateline|todaysdate/i.test(nm || '');
     const containers = [];
     try { for (let i = 0; i < doc.masterSpreads.length; i++) containers.push(doc.masterSpreads.item(i)); } catch {}
@@ -3950,7 +3949,12 @@ function stampFolio(doc, folio, edition, diag) {
           if (!allDate) continue;
           const parts = datelineParts(story);
           const fill = dateFill(parts);
-          if (fill.how === 'whole') story.contents = longDate;
+          if (fill.how === 'dates' && !isNaN(d2.getTime())) {
+            // The second first: filling one moves everything after it.
+            const nextDay = longDay(new Date(d2.getTime() + 24 * 60 * 60 * 1000));
+            story.characters.itemByRange(fill.second.from, fill.second.to).contents = nextDay;
+            story.characters.itemByRange(fill.first.from, fill.first.to).contents = longDate;
+          } else if (fill.how === 'whole' || fill.how === 'dates') story.contents = longDate;
           else if (fill.how === 'date') story.characters.itemByRange(fill.from, fill.to).contents = longDate;
           else if (fill.how === 'leave') continue;
           else {
