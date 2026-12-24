@@ -32,6 +32,7 @@ const { headerSlugFor, orderCategories } = require('./classified-categories.js')
 const { OPENER_MASTER_NAME, INSIDE_MASTER_NAME, chooseMaster } = require('./master-pick.js');
 const { dateFill } = require('./dateline-fill.js');
 const { STORY_WRAP, columnsForWidth, photoHeight, pageColumns, largestOpenBox } = require('./story-boxes.js');
+const { pageKind, planPage, matchStories } = require('./page-layouts.js');
 const { spreadFiles, nearestFolio, FOLIO_KEY, PB_KEY, SPREAD_KEY } = require('./spread-files.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
@@ -2034,7 +2035,7 @@ function fitWidestWord(frame, maxBottom) {
   const set = Number(text.leading);
   const leading = set > 0 && set < 1000 ? set : 0;   // automatic leading reads as an enum
   if (!from) return null;
-  for (let to = Math.ceil(from) - 1; to >= 18; to--) {
+  for (let to = Math.ceil(from) - 1; to >= 14; to--) {
     text.pointSize = to;
     if (leading) text.leading = (leading * to) / from;
     fitTextHeight(frame, maxBottom);
@@ -2082,6 +2083,9 @@ const PACKAGE_LABELS = {
 //                   border or background it keeps its size, and the other
 //                   boxes sit inside it.
 //   opts.photo      false when the photo has a box of its own on the page
+//   opts.sidePhoto  { columns, of }: put the photo under the headline, at the
+//                   right, that many of the body's columns wide
+//   opts.headSize   the headline's size in points, instead of its style's
 //   opts.kicker, opts.dateline, opts.leadIn   Build's extras
 //   opts.columns    (frame) => sets the body's columns
 //   opts.where      the page, for the warnings
@@ -2112,8 +2116,8 @@ function layoutStoryBoxes(doc, page, bounds, story, styleMap, opts = {}) {
       return frame;
     };
     // A box of type at `y`, as deep as its words. Moves `y` to its foot.
-    const textBox = (key, value, insetBelow = 0) => {
-      const frame = place('textFrames', key, [y, left, Math.min(bottom, y + 60), right]);
+    const textBox = (key, value, insetBelow = 0, x = left) => {
+      const frame = place('textFrames', key, [y, x, Math.min(bottom, y + 60), right]);
       if (insetBelow) { try { frame.textFramePreferences.insetSpacing = [0, 0, insetBelow, 0]; } catch { /* none */ } }
       if (key === 'caption') {
         flowCaptionCredit(doc, frame, story.photo.caption, story.photo.credit, styleMap);
@@ -2128,12 +2132,14 @@ function layoutStoryBoxes(doc, page, bounds, story, styleMap, opts = {}) {
 
     try {
       const photo = opts.photo === false ? null : story.photo;
-      if (photo && photo.url) {
-        const h = photoHeight(photo, width, height);
-        applyTextWrap(place('rectangles', 'photo', [y, left, y + h, right]), STORY_WRAP.photo);
+      const photoAt = (x, room) => {
+        const h = photoHeight(photo, right - x, room);
+        applyTextWrap(place('rectangles', 'photo', [y, x, y + h, right]), STORY_WRAP.photo);
         y += h + STORY_WRAP.photo[2];
-        if (photo.caption || photo.credit) { textBox('caption'); y += STORY_WRAP.caption[2]; }
-      }
+        if (photo.caption || photo.credit) { textBox('caption', '', 0, x); y += STORY_WRAP.caption[2]; }
+      };
+      const side = photo && photo.url && opts.sidePhoto;
+      if (photo && photo.url && !side) photoAt(left, height);
       if (opts.kicker && story.kicker) textBox('kicker', story.kicker);
 
       // The body starts level with the headline, whose wrap moves the text
@@ -2146,6 +2152,18 @@ function layoutStoryBoxes(doc, page, bounds, story, styleMap, opts = {}) {
 
       if (story.headline) {
         const head = textBox('headline', story.headline, 13.5);
+        if (opts.headSize) {
+          const text = head.parentStory;
+          const from = Number(text.pointSize);
+          const leading = Number(text.leading);   // automatic leading reads as an enum
+          // A long headline gives way before it crowds out the story.
+          for (let to = opts.headSize; to >= 18; to -= 2) {
+            text.pointSize = to;
+            if (from && leading > 0 && leading < 1000) text.leading = (leading * to) / from;
+            y = fitTextHeight(head, bottom);
+            if (y - head.geometricBounds[0] <= height * 0.35) break;
+          }
+        }
         const size = fitWidestWord(head, bottom);
         if (size) {
           y = head.geometricBounds[2];
@@ -2158,7 +2176,14 @@ function layoutStoryBoxes(doc, page, bounds, story, styleMap, opts = {}) {
             + `in its box on ${where}. Shorten it, or make the story's box wider.`);
         }
       }
-      if (story.deck) textBox('deck', story.deck, 9);
+      if (story.deck && bottom - y < Math.max(30, opts.headSize ? 120 : 0)) {
+        warnings.push(`SUBHEAD LEFT OFF — "${firstWords(story.headline)}" on ${where} has no room for it.`);
+      } else if (story.deck) textBox('deck', story.deck, 9);
+      // On top of the body, whose columns outside the photo run past it.
+      if (side && bottom - y > 60) {
+        const { columns, of } = opts.sidePhoto;
+        photoAt(right - (columns * (width + 9)) / of + 9, bottom - y);
+      }
 
       if (opts.columns) opts.columns(body);
       else {
@@ -3033,113 +3058,110 @@ function applyParagraphStyle(text, name) {
   } catch {}
 }
 
-// Auto-paginate a single page: read the layout config for the given
-// publication profile + page role, sort the assigned stories by
-// weight, assign each to a position in priority order, and place
-// every Story Block via placeAndBindStoryBlock.
+// Paginate: put a page's stories in the arrangement its printed pages use for
+// that many stories (page-layouts.js), in the space that is still open.
 //
-// pubProfile — e.g. 'exponent-daily' (corresponds to a folder under assets/layouts/)
-// pageRole   — e.g. 'A1' (corresponds to a .json file in that folder)
-// stories    — array of budget assets assigned to this page
-// Returns { placements: [{story, weight, position, placed, error?}...], unplaced: [...], skipped: [...] }
-async function autoPaginatePage(pubProfile, pageRole, stories, styleMap = null) {
+// pubProfile — e.g. 'exponent-daily' (a folder under assets/layouts/)
+// folio      — e.g. 'A3'
+// stories    — the budget's stories for this page, in the budget's order
+// opts.folios — every page in the edition, to tell Opinion and markets apart
+// Returns { placements: [{story, position, placed, error?, warnings}...], unplaced: [{story, reason}...], ... }
+const WEIGHT_ORDER = ['Top Story', 'Focal Story', 'Standard', 'Brief'];
+
+async function autoPaginatePage(pubProfile, folio, stories, styleMap = null, opts = {}) {
   if (!stories || !stories.length) {
     throw new Error('No stories provided to paginate.');
   }
+  const doc = activeDocument();
   // The panel refuses a spread's page before this (ensureFront); this
   // refuses whatever else is in front that is a spread.
-  let front = null;
-  try { front = activeDocument(); } catch { /* placing says so */ }
-  if (front) refuseInRun(front, 'Paginate');
-  // Prefer a bespoke config for this folio (e.g. A1.json); otherwise fall
-  // back to the profile's generic inside-page grid (_inside.json) so every
-  // inside page (A2, A3, B1, …) can paginate without a file per folio.
-  let config;
-  try {
-    config = await readAssetJson(`layouts/${pubProfile}/${pageRole}.json`);
-  } catch (e) {
-    try {
-      config = await readAssetJson(`layouts/${pubProfile}/_inside.json`);
-      console.log(`[wvnews-print] auto-paginate: no ${pageRole}.json — using _inside.json`);
-    } catch (e2) {
-      throw new Error(`No layout config for ${pubProfile}/${pageRole}, and no _inside.json fallback in this profile.`);
-    }
+  refuseInRun(doc, 'Paginate');
+  const config = await readAssetJson(`layouts/${pubProfile}/pages.json`);
+  const layout = config.pages[pageKind(folio, opts.folios)];
+  const pc = pageContext();
+
+  // Placing a story twice would put it on top of itself or in the last hole.
+  const here = new Set();
+  for (const it of itemsOnPage(pc)) {
+    try { const v = it.extractLabel('wvnews-asset-id'); if (v) here.add(String(v)); } catch { /* takes no label */ }
   }
-  console.log('[wvnews-print] auto-paginate:', pubProfile, pageRole, '— stories:', stories.length);
+  const rank = (s) => { const i = WEIGHT_ORDER.indexOf(s.weight || 'Standard'); return i < 0 ? WEIGHT_ORDER.length : i; };
+  const unplaced = stories.filter((s) => here.has(String(s.id))).map((story) => ({ story, reason: 'already on the page' }));
+  const todo = stories.filter((s) => !here.has(String(s.id)))
+    .map((s) => (s.photo ? s : { ...s, photo: s.image || null }))
+    .sort((a, b) => rank(a) - rank(b));   // equal ones keep the budget's order
 
-  const weightOrder = config.fillRules?.weightOrder || ['Top Story', 'Focal Story', 'Standard', 'Brief'];
-  const rank = (w) => {
-    const i = weightOrder.indexOf(w);
-    return i === -1 ? weightOrder.length : i;
-  };
-
-  // Tag each story with its weight. Use story.weight if the editor's
-  // planning system has set one; otherwise infer from list position
-  // (1st = Top Story, 2nd = Focal, rest = Standard). This is the
-  // pre-integration fallback so we can demo end-to-end before the
-  // colleague's planning system feeds real weights.
-  const enriched = stories.map((s, i) => {
-    let weight = s.weight;
-    if (!weight) {
-      weight = (i === 0) ? 'Top Story'
-             : (i === 1) ? 'Focal Story'
-             : 'Standard';
-    }
-    return { story: s, weight };
+  const { boxes, noRoom } = withPoints(doc, () => {
+    const b = pc.page.bounds;
+    const m = pc.page.marginPreferences;
+    return planPage({
+      page: layout, count: todo.length, pageTop: b[0], obstacles: obstaclesOn(pc), gap: config.gapPt,
+      area: {
+        top: b[0] + (Number(m.top) || 0), bottom: b[2] - (Number(m.bottom) || 0),
+        left: b[1] + (Number(m.left) || 0), right: b[3] - (Number(m.right) || 0),
+      },
+    });
   });
-  // Sort: most important first so they claim the high-priority positions.
-  enriched.sort((a, b) => rank(a.weight) - rank(b.weight));
+  const { pairs, left } = matchStories(todo, boxes);
+  const why = noRoom.length
+    ? 'no open space left for it on the page'
+    : `${layout.name} holds ${boxes.length} ${boxes.length === 1 ? 'story' : 'stories'}`;
+  for (const story of left) unplaced.push({ story, reason: why });
 
-  // Layout assignment: for each story, find the first unclaimed
-  // position that accepts its weight class. Positions are already in
-  // priority order in the JSON.
-  const positions = (config.positions || []).filter(p => p.type !== 'ad-slot');
-  const claimed = new Set();
   const placements = [];
-  const unplaced = [];
-
-  for (const { story, weight } of enriched) {
-    const pos = positions.find(p => !claimed.has(p.id) && Array.isArray(p.accepts) && p.accepts.includes(weight));
-    if (!pos) {
-      unplaced.push({ story, weight, reason: `no position accepts weight "${weight}"` });
-      continue;
-    }
-    claimed.add(pos.id);
-    placements.push({ story, weight, position: pos, placed: false });
-  }
-
-  // Now actually place each one. We do this sequentially because each
-  // placeAndBindStoryBlock call wraps in its own doScript() undo
-  // transaction; running in parallel risks transaction conflicts.
-  for (const p of placements) {
-    const bounds = p.position.bounds_pts;
-    const anchor = bounds && bounds.length >= 2
-      ? { x: bounds[1], y: bounds[0] } // bounds are [top, left, bottom, right]
-      : undefined;
-    const blockId = p.position.defaultBlock;
+  for (const { box, story } of pairs) {
+    const p = { story, position: { id: box.id, bounds: box.bounds }, placed: false, warnings: [] };
+    placements.push(p);
     try {
-      const result = await placeAndBindStoryBlock(blockId, p.story, anchor, styleMap);
-      p.placed = true;
-      p.framesBound = result.framesBound;
-      p.grouped = !!result.grouped;
-      p.groupNote = result.groupNote || '';
-      console.log('[wvnews-print] auto-paginate placed', p.story.id, 'at', p.position.id, 'as', blockId);
+      Object.assign(p, await placeStoryInBox(pc, box, story, styleMap), { placed: true });
     } catch (e) {
-      p.placed = false;
       p.error = e?.message || String(e);
-      console.error('[wvnews-print] auto-paginate placement failed for', p.story.id, e);
+      console.error('[wvnews-print] paginate could not place', story.id, e);
     }
   }
-
-  const successCount = placements.filter(p => p.placed).length;
   return {
     placements,
     unplaced,
-    successCount,
+    successCount: placements.filter((p) => p.placed).length,
     totalStories: stories.length,
-    overBudgeted: unplaced.length > 0,
-    overBudgetMessage: config.fillRules?.overBudgetMessage || null,
   };
+}
+
+// Draw one story in its box, as one undo step.
+async function placeStoryInBox(pc, box, story, styleMap) {
+  const id = host();
+  return await new Promise((resolve, reject) => {
+    id.app.doScript(
+      async () => {
+        try {
+          const { created, warnings } = layoutStoryBoxes(pc.doc, pc.page, box.bounds, story, styleMap, {
+            where: pc.folio || 'this page',
+            headSize: box.head,
+            sidePhoto: box.photo === 'side' && box.columns >= 3 ? { columns: 2, of: box.columns } : null,
+            columns: (frame) => {
+              frame.textFramePreferences.textColumnCount = box.columns;
+              frame.textFramePreferences.textColumnGutter = 9;
+            },
+          });
+          const frames = Object.values(created).filter(Boolean);
+          for (const f of frames) { try { f.insertLabel('wvnews-asset-id', String(story.id)); } catch { /* takes no label */ } }
+          try { await placeStoryPhoto(created.photo, story); } catch (e) {
+            warnings.push(`PHOTO NOT PLACED: ${e?.message || e}`);
+          }
+          const { shown, total } = shownLength(created.body.parentStory, created.body);
+          const grouping = groupStoryBlock(frames, frames, story, pc.page.parent || pc.page);
+          resolve({
+            framesBound: Object.keys(created).filter((k) => created[k]),
+            warnings, over: Math.max(0, total - shown),
+            grouped: grouping.grouped, groupNote: grouping.reason || '',
+          });
+        } catch (e) { reject(e); }
+      },
+      id.ScriptLanguage.UXPSCRIPT, undefined,
+      id.UndoModes.ENTIRE_SCRIPT,
+      'WVNews Print: paginate story',
+    );
+  });
 }
 
 // Map of Story Block placeholder strings (the literal text that ships

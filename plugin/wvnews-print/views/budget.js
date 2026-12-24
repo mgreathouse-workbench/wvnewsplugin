@@ -98,7 +98,7 @@ function createBudgetView({ html, cx, fmt, ui }) {
       ${folio && d.profile ? ui.section({
         title: 'Paginate',
         body: html`<div class="stack">
-          ${ui.hint(`Places every story budgeted for ${folio}, including this one, in ${folio}'s designed blocks.`)}
+          ${ui.hint(`Places every story budgeted for ${folio}, including this one, where ${folio}'s printed pages usually have them, clear of what is already on the page.`)}
           ${ui.button({ label: `Paginate ${folio}`, action: 'paginate', arg: folio, variant: 'primary', disabled: busy })}
         </div>`,
       }) : ''}

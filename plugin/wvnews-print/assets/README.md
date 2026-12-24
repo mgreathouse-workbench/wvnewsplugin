@@ -46,7 +46,7 @@ assets/
 │   │       ├── west_virginia.idms         # WV community section masthead
 │   │       └── weston_democrat.idms       # Weston community section masthead
 │   │
-│   ├── story-blocks/                      # Cross-pub reusable story layouts
+│   ├── story-blocks/                      # Old Blox blocks, for placing ONE story by hand (Paginate no longer uses them)
 │   │   ├── 2col_story.idms                # 2-column story (small)
 │   │   ├── 4col_story.idms                # 4-column story
 │   │   ├── 4col_story_1mug.idms           # 4-col + 1 mugshot
@@ -127,3 +127,11 @@ All files in this directory were copied from `/Volumes/tcms_indesign/theet_local
 4. **Publication-plan editor** — Next.js UI for assigning stories to pages and Story Block sizes.
 5. **Multi-page orchestrator** — read plan, open template, place chrome + Story Blocks + ads, thread jumps, output multi-page INDD.
 6. **Page splitter** — multi-page INDD → per-page INDDs for Layout Artist polish.
+
+## Where Paginate puts stories
+
+`layouts/exponent-daily/pages.json` holds the arrangement for each kind of page and number of
+stories: front, A2, inside, Opinion, markets and Sports front. It was measured from 780 Exponent
+Telegram pages printed Sept. 24 to Dec. 24, 2026. Box depths are shares of the open space, so the same
+arrangement fits above any ad. `page-layouts.js` fits them to the page and `indesign.js`
+(`autoPaginatePage`) draws them. Another paper needs its own folder, measured from its own pages.

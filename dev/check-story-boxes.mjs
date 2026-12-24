@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Run dev/check-story-boxes.idjs in InDesign (macOS) and print its result.
 //
-//   node dev/check-story-boxes.mjs --template <.indt> --photo <.jpg> [--wait 30]
+//   node dev/check-story-boxes.mjs --template <.indt> --photo <.jpg> [--wait 30] [--match paginate]
+//
+// --match runs only the cases with that word in their name.
 //
 // InDesign has to be running. Your own documents are not touched: the check
 // works on new documents and closes them. Each case is a
@@ -20,7 +22,7 @@ if (!opt.template || !opt.photo || !existsSync(resolve(opt.template)) || !exists
 }
 const outDir = resolve(here, '../dist/check');
 mkdirSync(outDir, { recursive: true });
-const args = { template: resolve(opt.template), photo: resolve(opt.photo), outDir };
+const args = { template: resolve(opt.template), photo: resolve(opt.photo), outDir, match: opt.match || '' };
 
 const resultFile = join(outDir, 'result.json');
 rmSync(resultFile, { force: true });
