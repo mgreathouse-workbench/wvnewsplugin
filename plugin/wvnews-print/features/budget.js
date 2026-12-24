@@ -129,7 +129,9 @@ function createBudget(ctx) {
 
       await ctx.pages.ensureFront(folio, progress);
       progress(`placing ${fmt.plural(stories.length, 'story', 'stories')}`);
-      const result = await id.autoPaginatePage(profile, folio, stories, store.state.budget.styleMap);
+      const result = await id.autoPaginatePage(profile, folio, stories, store.state.budget.styleMap, {
+        folios: (ed.pages || []).map((p) => p.folio),
+      });
 
       const docName = safe(() => id.activeDocument().name, '');
       for (const p of result.placements) {
@@ -140,7 +142,7 @@ function createBudget(ctx) {
           editionDate: ed.editionDate,
           pageAssignment: folio,
           documentName: docName,
-          frameLabel: `block:${p.position.defaultBlock}@${p.position.id}:${(p.framesBound || []).join(',')}`,
+          frameLabel: `paginate:${p.position.id}:${(p.framesBound || []).join(',')}`,
           status: 'placed',
         }).catch(() => { /* the page is right; the tracker catches up on the next load */ });
       }
@@ -148,11 +150,12 @@ function createBudget(ctx) {
       // Each placed story is grouped; one that could not be says why.
       const ungrouped = result.placements.filter((p) => p.placed && p.grouped === false);
       const lines = result.placements.map((p) =>
-        `${p.placed ? '✓' : '✗'} ${p.position.id} (${p.position.defaultBlock}) — ${p.story.headline}`
+        `${p.placed ? '✓' : '✗'} ${p.position.id} — ${p.story.headline}`
+        + `${p.over ? ` — ${p.over} characters do not fit: jump or trim it` : ''}`
         + `${p.error ? ` — ${p.error}` : ''}`
         + `${p.placed && p.grouped === false ? ` — left ungrouped: ${p.groupNote || 'no reason given'}` : ''}`);
       for (const u of result.unplaced || []) lines.push(`· skipped “${u.story.headline}” — ${u.reason}`);
-      if (result.overBudgeted && result.overBudgetMessage) lines.push('', result.overBudgetMessage);
+      for (const p of result.placements) for (const w of p.warnings || []) lines.push(`! ${w}`);
 
       try { await fetchInto(); } catch { /* the placement stands; badges refresh next load */ }
       const text = `Placed ${result.successCount} of ${fmt.plural(result.totalStories, 'story', 'stories')} on ${folio}.`

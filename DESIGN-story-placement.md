@@ -148,6 +148,11 @@ have to be found.
 - Report the most common layout for each group, with sample pages. Use the **most common** layout,
   not a mathematical average, which would match no real page.
 
+**Done for the Exponent Telegram (2026-12-24):** 780 pages from 64 issues. Paginate uses the result, in
+`assets/layouts/exponent-daily/pages.json`. Photos: inside pages run them 2 columns wide under the
+headline at the right; only the front page's center story runs one on top. Still to do: the other
+papers, and the same layouts as snippets for Build (5b).
+
 **Michael picks the layouts from that report before any snippets are made.**
 
 **5b. Make the snippets.** One each for 1, 2, 3, 4 and 5 stories, using the single boxes from

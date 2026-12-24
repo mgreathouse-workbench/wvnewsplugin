@@ -1,0 +1,130 @@
+{
+  "_comment": "Where stories go on each Exponent Telegram page, by how many stories it has. Measured from 780 printed pages, Sept. 24 to Dec. 24, 2026: each arrangement is the most common one, with middle values for its box sizes. cols: left and right edge in broadsheet columns (0 to 6). y: top and bottom as a share of the open space between what is already on the page. text: columns of type. head: the headline's size in points. photo: 'top' runs above the headline, 'side' sits under the headline at the right, 2 columns wide. Boxes are in the order stories claim them, most important first. usual: the news space on a printed page, in points from the page top, for a page whose ads or furniture are not placed yet. pages: how many printed pages the arrangement was measured from; none means it was filled in, not measured.",
+  "gapPt": 12,
+  "pages": {
+    "front": {
+      "name": "Front page",
+      "usual": [225, 1293],
+      "stories": {
+        "6": { "pages": 60, "boxes": [
+          { "id": "center", "cols": [1.5, 4.5], "y": [0, 0.64], "text": 3, "head": 44, "photo": "top" },
+          { "id": "right", "cols": [4.5, 6], "y": [0, 0.64], "text": 1, "head": 60 },
+          { "id": "left", "cols": [0, 1.5], "y": [0, 0.61], "text": 1, "head": 36 },
+          { "id": "lower center", "cols": [1.5, 4.5], "y": [0.64, 1], "text": 3, "head": 29, "photo": "side" },
+          { "id": "lower right", "cols": [4.5, 6], "y": [0.64, 1], "text": 1, "head": 30 },
+          { "id": "lower left", "cols": [0, 1.5], "y": [0.61, 1], "text": 1, "head": 30 }
+        ] }
+      }
+    },
+    "a2": {
+      "name": "A2, between the staff column and Today in History",
+      "usual": [41, 733],
+      "usualBottom": { "2": 877, "3": 1022 },
+      "stories": {
+        "1": { "pages": 31, "boxes": [
+          { "id": "top", "cols": [1, 5], "y": [0, 1], "text": 4, "head": 32, "photo": "side" }
+        ] },
+        "2": { "pages": 26, "boxes": [
+          { "id": "top", "cols": [1, 5], "y": [0, 0.5], "text": 4, "head": 39, "photo": "side" },
+          { "id": "second", "cols": [1, 5], "y": [0.5, 1], "text": 4, "head": 30, "photo": "side" }
+        ] },
+        "3": { "pages": 5, "boxes": [
+          { "id": "top", "cols": [1, 5], "y": [0, 0.37], "text": 4, "head": 39, "photo": "side" },
+          { "id": "second", "cols": [1, 5], "y": [0.37, 0.7], "text": 4, "head": 26, "photo": "side" },
+          { "id": "third", "cols": [1, 5], "y": [0.7, 1], "text": 4, "head": 26, "photo": "side" }
+        ] }
+      }
+    },
+    "inside": {
+      "name": "Inside page",
+      "usual": [41, 1508],
+      "stories": {
+        "1": { "pages": 21, "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 1], "text": 6, "head": 34, "photo": "side" }
+        ] },
+        "2": { "pages": 56, "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 0.5], "text": 6, "head": 37, "photo": "side" },
+          { "id": "second", "cols": [0, 6], "y": [0.5, 1], "text": 6, "head": 30, "photo": "side" }
+        ] },
+        "3": { "pages": 51, "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 0.4], "text": 6, "head": 38, "photo": "side" },
+          { "id": "second", "cols": [0, 6], "y": [0.4, 0.73], "text": 6, "head": 33, "photo": "side" },
+          { "id": "third", "cols": [0, 6], "y": [0.73, 1], "text": 6, "head": 29, "photo": "side" }
+        ] },
+        "4": { "pages": 31, "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 0.29], "text": 6, "head": 39, "photo": "side" },
+          { "id": "third", "cols": [0, 6], "y": [0.51, 0.81], "text": 6, "head": 31, "photo": "side" },
+          { "id": "second", "cols": [0, 6], "y": [0.29, 0.51], "text": 6, "head": 34, "photo": "side" },
+          { "id": "fourth", "cols": [0, 6], "y": [0.81, 1], "text": 6, "head": 29, "photo": "side" }
+        ] },
+        "5": { "pages": 4, "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 0.22], "text": 6, "head": 35, "photo": "side" },
+          { "id": "second", "cols": [0, 6], "y": [0.22, 0.42], "text": 6, "head": 30, "photo": "side" },
+          { "id": "third", "cols": [0, 6], "y": [0.42, 0.62], "text": 6, "head": 30, "photo": "side" },
+          { "id": "fourth", "cols": [0, 6], "y": [0.62, 0.81], "text": 6, "head": 28, "photo": "side" },
+          { "id": "fifth", "cols": [0, 6], "y": [0.81, 1], "text": 6, "head": 28, "photo": "side" }
+        ] }
+      }
+    },
+    "opinion": {
+      "name": "Opinion",
+      "usual": [157, 1507],
+      "stories": {
+        "1": { "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 1], "text": 6, "head": 40, "photo": "side" }
+        ] },
+        "2": { "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 0.5], "text": 6, "head": 40, "photo": "side" },
+          { "id": "second", "cols": [0, 6], "y": [0.5, 1], "text": 6, "head": 30, "photo": "side" }
+        ] },
+        "3": { "pages": 34, "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 0.29], "text": 6, "head": 40, "photo": "side" },
+          { "id": "second", "cols": [0, 6], "y": [0.29, 0.66], "text": 6, "head": 33, "photo": "side" },
+          { "id": "third", "cols": [0, 6], "y": [0.66, 1], "text": 6, "head": 28, "photo": "side" }
+        ] },
+        "4": { "pages": 15, "boxes": [
+          { "id": "left column", "cols": [0, 1.2], "y": [0, 1], "text": 1, "head": 30 },
+          { "id": "top", "cols": [1.2, 6], "y": [0, 0.28], "text": 4, "head": 38, "photo": "side" },
+          { "id": "second", "cols": [1.2, 6], "y": [0.28, 0.69], "text": 4, "head": 30, "photo": "side" },
+          { "id": "third", "cols": [1.2, 6], "y": [0.69, 1], "text": 4, "head": 26, "photo": "side" }
+        ] }
+      }
+    },
+    "markets": {
+      "name": "Markets",
+      "usual": [474, 1507],
+      "stories": {
+        "1": { "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 1], "text": 6, "head": 47, "photo": "side" }
+        ] },
+        "2": { "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 0.5], "text": 6, "head": 47, "photo": "side" },
+          { "id": "second", "cols": [0, 6], "y": [0.5, 1], "text": 6, "head": 36, "photo": "side" }
+        ] },
+        "3": { "pages": 17, "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 0.43], "text": 6, "head": 47, "photo": "side" },
+          { "id": "second", "cols": [0, 6], "y": [0.43, 0.73], "text": 6, "head": 36, "photo": "side" },
+          { "id": "third", "cols": [0, 6], "y": [0.73, 1], "text": 6, "head": 30, "photo": "side" }
+        ] },
+        "4": { "pages": 17, "boxes": [
+          { "id": "top", "cols": [0, 6], "y": [0, 0.35], "text": 6, "head": 48, "photo": "side" },
+          { "id": "second", "cols": [0, 6], "y": [0.35, 0.61], "text": 6, "head": 36, "photo": "side" },
+          { "id": "third", "cols": [0, 6], "y": [0.61, 0.82], "text": 6, "head": 30, "photo": "side" },
+          { "id": "fourth", "cols": [0, 6], "y": [0.82, 1], "text": 6, "head": 28, "photo": "side" }
+        ] }
+      }
+    },
+    "sports-front": {
+      "name": "Sports front",
+      "usual": [247, 1358],
+      "stories": {
+        "4": { "pages": 59, "boxes": [
+          { "id": "main", "cols": [0, 5], "y": [0.24, 0.74], "text": 5, "head": 44, "photo": "side" },
+          { "id": "top", "cols": [0, 6], "y": [0, 0.24], "text": 6, "head": 30, "photo": "side" },
+          { "id": "bottom", "cols": [0, 5], "y": [0.74, 1], "text": 5, "head": 26, "photo": "side" },
+          { "id": "right column", "cols": [5, 6], "y": [0.24, 1], "text": 1, "head": 27 }
+        ] }
+      }
+    }
+  }
+}

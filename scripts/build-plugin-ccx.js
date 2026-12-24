@@ -72,6 +72,7 @@ const required = [
   // because the zip takes the whole tree and would happily ship without them.
   'page-geometry.js',
   'story-boxes.js',
+  'page-layouts.js',
   'color-placement.js',
   'classified-presentation.js',
   'liner-type-spec.js',
