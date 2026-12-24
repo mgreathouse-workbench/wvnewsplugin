@@ -1,5 +1,5 @@
 {
-  "_comment": "Where stories go on each Exponent Telegram page, by how many stories it has. Measured from 780 printed pages, Sept. 24 to Dec. 24, 2026: each arrangement is the most common one, with middle values for its box sizes. cols: left and right edge in broadsheet columns (0 to 6). y: top and bottom as a share of the open space between what is already on the page. text: columns of type. head: the headline's size in points. photo: 'top' runs above the headline, 'side' sits under the headline at the right, 2 columns wide. Boxes are in the order stories claim them, most important first. usual: the news space on a printed page, in points from the page top, for a page whose ads or furniture are not placed yet. pages: how many printed pages the arrangement was measured from; none means it was filled in, not measured.",
+  "_comment": "Where stories go on each Exponent Telegram page, by how many stories it has. Measured from 780 printed pages, Sept. 24 to Dec. 24, 2026: each arrangement is the most common one, with middle values for its box sizes. cols: left and right edge in broadsheet columns (0 to 6). y: top and bottom as a share of the open space between what is already on the page. text: columns of type. head: the headline's size in points. photo: 'top' runs above the headline, 'side' sits under the headline at the right, 2 columns wide. Boxes are in the order stories claim them, most important first. usual: the news space on a printed page, in points from the page top, for a page whose ads or furniture are not placed yet. under: a story that is not one of the stack; it goes below the rest, by its headline (the calendar did on 61 of 64 printed A2s). With more stories than any arrangement here, page-layouts.js divides the page further. pages: how many printed pages the arrangement was measured from; none means it was filled in, not measured.",
   "gapPt": 12,
   "pages": {
     "front": {
@@ -19,7 +19,8 @@
     "a2": {
       "name": "A2, between the staff column and Today in History",
       "usual": [41, 733],
-      "usualBottom": { "2": 877, "3": 1022 },
+      "usualBottom": { "2": 877, "3": 1022, "4": 1160 },
+      "under": { "id": "calendar", "headline": "^\\W*calendar of events", "cols": [1, 6], "text": 5, "head": 24 },
       "stories": {
         "1": { "pages": 31, "boxes": [
           { "id": "top", "cols": [1, 5], "y": [0, 1], "text": 4, "head": 32, "photo": "side" }

@@ -3091,22 +3091,27 @@ async function autoPaginatePage(pubProfile, folio, stories, styleMap = null, opt
     .map((s) => (s.photo ? s : { ...s, photo: s.image || null }))
     .sort((a, b) => rank(a) - rank(b));   // equal ones keep the budget's order
 
-  const { boxes, noRoom } = withPoints(doc, () => {
+  // A2's calendar goes under the stories, not among them.
+  const isUnder = (s) => !!layout.under && new RegExp(layout.under.headline, 'i').test(s.headline || '');
+  const below = todo.find(isUnder);
+  const main = todo.filter((s) => s !== below);
+
+  const { boxes, noRoom, under } = withPoints(doc, () => {
     const b = pc.page.bounds;
     const m = pc.page.marginPreferences;
     return planPage({
-      page: layout, count: todo.length, pageTop: b[0], obstacles: obstaclesOn(pc), gap: config.gapPt,
+      page: layout, count: main.length, under: !!below, pageTop: b[0], obstacles: obstaclesOn(pc), gap: config.gapPt,
       area: {
         top: b[0] + (Number(m.top) || 0), bottom: b[2] - (Number(m.bottom) || 0),
         left: b[1] + (Number(m.left) || 0), right: b[3] - (Number(m.right) || 0),
       },
     });
   });
-  const { pairs, left } = matchStories(todo, boxes);
-  const why = noRoom.length
-    ? 'no open space left for it on the page'
-    : `${layout.name} holds ${boxes.length} ${boxes.length === 1 ? 'story' : 'stories'}`;
-  for (const story of left) unplaced.push({ story, reason: why });
+  const { pairs, left } = matchStories(main, boxes);
+  if (below && under) pairs.push({ box: under, story: below });
+  else if (below) left.push(below);
+  if (noRoom) console.log('[wvnews-print] paginate:', noRoom, 'stories have no open space on', folio);
+  for (const story of left) unplaced.push({ story, reason: `no open space left for it on ${folio}` });
 
   const placements = [];
   for (const { box, story } of pairs) {
@@ -3149,11 +3154,9 @@ async function placeStoryInBox(pc, box, story, styleMap) {
             warnings.push(`PHOTO NOT PLACED: ${e?.message || e}`);
           }
           const { shown, total } = shownLength(created.body.parentStory, created.body);
-          const grouping = groupStoryBlock(frames, frames, story, pc.page.parent || pc.page);
           resolve({
             framesBound: Object.keys(created).filter((k) => created[k]),
             warnings, over: Math.max(0, total - shown),
-            grouped: grouping.grouped, groupNote: grouping.reason || '',
           });
         } catch (e) { reject(e); }
       },
@@ -3406,7 +3409,7 @@ async function placeAndBindStoryBlock(blockId, story, anchor, styleMap = null) {
   console.log('[wvnews-print] new items found:', newItems.length);
 
   // The block's own items, as opposed to frames nested inside them. Only these
-  // move (a nested child would be shifted twice) and only these are grouped.
+  // move: a nested child would be shifted twice.
   const topLevel = newItems.filter(item => {
     try {
       const pc = classOf(item.parent);
@@ -3498,69 +3501,12 @@ async function placeAndBindStoryBlock(blockId, story, anchor, styleMap = null) {
 
   console.log('[wvnews-print] framesBound:', framesBound);
 
-  // Last, once every frame is filled: one story, one group.
-  const grouping = groupStoryBlock(topLevel, newItems, story, spread || page);
-  return { placed: newItems, framesBound, grouped: grouping.grouped, groupNote: grouping.reason || '' };
+  // The boxes stay ungrouped, so each can be moved by itself (Michael, 2026-12-24).
+  return { placed: newItems, framesBound };
 }
 
-// Group one placed story's frames, so the story moves, copies and deletes as
-// a unit on the page.
-//
-// A story block is one composition. Its body frame carries no text wrap of its
-// own; it flows around the headline, photo, caption, mug, nameline and byline
-// frames, which each have a bounding-box wrap. Wrap set on items INSIDE a
-// group goes on applying to their siblings — it is wrap set on the group
-// itself that text inside the group ignores — but a story that silently ran
-// under its own photo would be worse than one left ungrouped, so this measures
-// rather than trusts: every text frame's line count and overflow must be the
-// same after grouping as before, or the group is undone.
-//
-//   topLevel   the block's own items (their parent is the page or spread)
-//   allItems   those plus anything nested in them, for the measurement
-//   container  the spread (or page) to make the group on
-//
-// Returns { grouped: true, group } or { grouped: false, reason }.
-function groupStoryBlock(topLevel, allItems, story, container) {
-  if (!topLevel || topLevel.length < 2) {
-    return { grouped: false, reason: topLevel && topLevel.length ? 'the block is a single frame' : 'nothing was placed' };
-  }
-  const before = textComposition(allItems);
-  let group;
-  try {
-    group = container.groups.add(topLevel);
-  } catch (e) {
-    console.warn('[wvnews-print] could not group story block:', e?.message || e);
-    return { grouped: false, reason: `InDesign would not group it (${e?.message || e})` };
-  }
-  const after = textComposition(allItems);
-  const changed = before.some((b, i) => b && after[i] && (b.lines !== after[i].lines || b.overflows !== after[i].overflows));
-  if (changed) {
-    try { group.ungroup(); } catch (e) { console.warn('[wvnews-print] could not undo the group:', e?.message || e); }
-    console.warn('[wvnews-print] grouping changed text composition; left ungrouped:', story && story.id);
-    return { grouped: false, reason: 'grouping changed how its text wraps, so its frames were left as placed' };
-  }
-  // The Layers panel shows the name, so the page reads as a list of stories.
-  const headline = String((story && story.headline) || '').replace(/\s+/g, ' ').trim();
-  try { group.name = `Story: ${headline.length > 60 ? `${headline.slice(0, 59)}…` : headline || story.id}`; } catch { /* cosmetic */ }
-  try { group.insertLabel('wvnews-asset-id', String(story.id)); } catch { /* the frames inside carry it too */ }
-  return { grouped: true, group };
-}
-
-// Lines and overflow of every text frame in a list, in order (null for items
-// that are not text frames or cannot be read). Asking for lines makes InDesign
-// compose the text first.
-function textComposition(items) {
-  return (items || []).map((it) => {
-    if (classOf(it) !== 'TextFrame') return null;
-    try {
-      try { it.parentStory.recompose(); } catch { /* composed on read anyway */ }
-      return { lines: it.lines.length, overflows: !!it.overflows };
-    } catch { return null; }
-  });
-}
-
-// The frame to capture a jump from, given what is selected. A story placed by
-// auto-paginate is a group, and the Selection tool selects the whole group;
+// The frame to capture a jump from, given what is selected. A story may be a
+// group (Paginate made them until 0.4.9), and the Selection tool selects it whole;
 // the frame that matters is the one whose text overflows.
 function frameToJumpFrom(item) {
   if (classOf(item) !== 'Group') return item;
@@ -7053,7 +6999,7 @@ module.exports = {
   assembleSpread, splitSpread,
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
   changeSnippetOnPage, openPageFor,
-  uiBrightness, groupStoryBlock, frameToJumpFrom,
+  uiBrightness, frameToJumpFrom,
   liveAreaOrigin, adSlotBounds, placeAdSlotsForPage,
   placeClassifiedSection, setFeaturedBorder,
   buildClassifiedBlocks, buildLegalBlocks, buildObitBlocks, applyRichTextToFrame,

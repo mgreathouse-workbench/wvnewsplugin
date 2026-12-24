@@ -28,11 +28,11 @@ test('no box overlaps another or anything on the page, whatever is there', () =>
       for (const names of [[], ['bottom'], ['quarter'], ['banner'], ['banner', 'quarter']]) {
         const obstacles = names.map((n) => AD[n]);
         const what = `${kind}, ${count} stories, ${names.join('+') || 'empty'}`;
-        const { boxes, noRoom } = planPage({ page, count, area: AREA, obstacles, gap: gapPt });
-        check(boxes, obstacles, what);
-        const holds = Math.max(...Object.keys(page.stories).map(Number));
-        assert.equal(boxes.length + noRoom.length, Math.min(count, holds), what);
-        if (!names.length) assert.equal(noRoom.length, 0, `${what}: no room on an empty page`);
+        const plan = planPage({ page, count, under: !!page.under, area: AREA, obstacles, gap: gapPt });
+        check(plan.under ? [...plan.boxes, plan.under] : plan.boxes, obstacles, what);
+        assert.equal(plan.boxes.length + plan.noRoom, count, what);
+        if (!names.length) assert.equal(plan.noRoom, 0, `${what}: no room on an empty page`);
+        else assert.ok(plan.boxes.length >= Math.min(count, 2), `${what}: only ${plan.boxes.length}`);
       }
     }
   }
@@ -80,10 +80,10 @@ test('a border round the whole page is not in the way', () => {
   assert.equal(boxes.length, 2);
 });
 
-test('a full page has no room, and says which boxes', () => {
+test('a full page has no room, and says for how many', () => {
   assert.equal(openBand({ ...AREA, obstacles: [[0, 0, 1600, 500]], gap: 12 }), null);
   const r = planPage({ page: pages.inside, count: 2, area: AREA, obstacles: [[41, 18, 1505, 760]], gap: gapPt });
-  assert.deepEqual(r, { boxes: [], noRoom: ['top', 'second'] });
+  assert.deepEqual(r, { boxes: [], noRoom: 2, under: null });
 });
 
 test('Opinion and markets move with the length of the A section', () => {
@@ -110,4 +110,22 @@ test('the big photo box takes a leading story that has a photo', () => {
   assert.deepEqual(ids([{ id: 1 }, { id: 2 }]), [1, 2]);
   assert.deepEqual(ids([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4, photo: pic }]), [1, 2]);
   assert.deepEqual(matchStories([{ id: 1 }, { id: 2 }, { id: 3 }], boxes).left.map((s) => s.id), [3]);
+});
+
+test('the calendar goes under A2\'s stories, across to the right margin', () => {
+  const { boxes, under } = planPage({ page: pages.a2, count: 3, under: true, area: AREA, gap: gapPt });
+  assert.equal(boxes.length, 3);
+  assert.deepEqual([under.id, under.columns, under.bounds[1], under.bounds[3]], ['calendar', 5, 145.5, 774]);
+  assert.equal(under.bounds[0], Math.max(...boxes.map((b) => b.bounds[2])) + gapPt);
+  assert.equal(under.bounds[2], AREA.bottom);
+  assert.ok(new RegExp(pages.a2.under.headline, 'i').test('Calendar of Events for Friday'));
+  assert.ok(!new RegExp(pages.a2.under.headline, 'i').test('Council sets calendar of events'));
+});
+
+test('stories that will not stack above an ad go two across', () => {
+  const ad = [420, 18, 1510, 774];
+  const { boxes, noRoom } = planPage({ page: pages.inside, count: 5, area: AREA, obstacles: [ad], gap: gapPt });
+  check(boxes, [ad], 'shallow page');
+  assert.equal(noRoom, 0);
+  assert.deepEqual(boxes.map((b) => b.columns), [6, 3, 3, 3, 3]);
 });
