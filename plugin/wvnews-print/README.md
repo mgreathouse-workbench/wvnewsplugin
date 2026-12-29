@@ -25,6 +25,7 @@ plugin/wvnews-print/
 ├── views/               # What each tab looks like: pure functions of state
 ├── auth.js              # PKCE OAuth — pure-JS SHA-256 (UXP 8 has no crypto.subtle)
 ├── api.js               # /api/print/* + /api/plugin/oauth/* fetch wrappers
+├── page-capture.js      # Page pictures for PageHound, and safety copies
 ├── indesign.js          # The InDesign DOM — placement, flow, build, documents
 ├── config.js            # SERVER_BASE + client_id
 ├── storage.js           # Tokens via UXP secureStorage / localStorage fallback

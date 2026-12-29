@@ -12,6 +12,7 @@ const {
   fetchStyleMap,
   checkoutPage,
   checkinPage,
+  sendPreview,
 } = require('./api.js');
 
 // Page geometry (column widths, gutters, page sizes) for every publication
@@ -34,6 +35,7 @@ const { dateFill } = require('./dateline-fill.js');
 const { STORY_WRAP, columnsForWidth, photoHeight, pageColumns, largestOpenBox } = require('./story-boxes.js');
 const { pageKind, planPage, matchStories } = require('./page-layouts.js');
 const { spreadFiles, nearestFolio, FOLIO_KEY, PB_KEY, SPREAD_KEY } = require('./spread-files.js');
+const { pageCapture } = require('./page-capture.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
 // to the Exponent Telegram broadsheet; this names that assumption so it can
@@ -77,6 +79,9 @@ async function tempFolder() {
   UXP_TEMP = await fs().getTemporaryFolder();
   return UXP_TEMP;
 }
+
+// Page pictures and safety copies (page-capture.js).
+const capture = pageCapture({ host, tempFolder });
 
 async function writeTemp(name, arrayBuffer) {
   const folder = await tempFolder();
@@ -6613,6 +6618,13 @@ async function buildEditionPages(edition, snippetsById, onProgress, { only = nul
       } catch {}
       try { if (id.app.placeGun && id.app.placeGun.loaded) id.app.placeGun.abortPlaceGun(); } catch {}
 
+      // Its picture for PageHound, sent while the next page builds.
+      const preview = version ? await capture.previewOf(doc) : null;
+      if (preview) {
+        sendPreview({ editionId: edition.id, folio: pg.folio, version, ...preview })
+          .catch((e) => console.warn(`[wvnews-print] ${pg.folio}: preview not sent:`, e.message));
+      }
+
       // Close the doc. The first form throws "User canceled this
       // action." on some UXP InDesign builds when the place gun has
       // residual state, so we try several close forms before giving
@@ -6978,7 +6990,9 @@ async function closePageDoc(doc) {
 // (spread-files.js; DESIGN-spread-documents.md §3 and §10). The run document
 // and the page files are named like every checked-out page, so
 // findOpenDocByTempPath and bringPageToFront find the run's window.
-const { assembleSpread, splitSpread } = spreadFiles({ host, tempFolder, cloudPageTempName });
+const { assembleSpread, splitSpread } = spreadFiles({
+  host, tempFolder, cloudPageTempName, previewOf: (doc) => capture.previewOf(doc),
+});
 
 module.exports = {
   placeTemplate, flowIntoSelectedFrame, placePhotoInSelection, placeMarketplaceBlock,
@@ -6997,6 +7011,8 @@ module.exports = {
   refreshPlacedAdsOnActivePage, slotIdentity,
   openDownloadedPage, reopenPageFile, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
   assembleSpread, splitSpread,
+  previewOf: capture.previewOf, previewOfBytes: capture.previewOfBytes,
+  copyOf: capture.copyOf, changedSince: capture.changedSince,
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
   changeSnippetOnPage, openPageFor,
   uiBrightness, frameToJumpFrom,

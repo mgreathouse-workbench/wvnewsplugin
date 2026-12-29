@@ -58,6 +58,12 @@ function fmtDateShort(iso) {
   return `${WEEKDAYS_ABBR[dt.getDay()]}, ${MONTHS_ABBR[p.m]} ${p.d}`;
 }
 
+// "5:31 PM", from a time in ms.
+function clock(ms) {
+  const d = new Date(ms);
+  return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
+}
+
 function wordCount(text) {
   return String(text || '').split(/\s+/).filter(Boolean).length;
 }
@@ -71,5 +77,5 @@ function pageFileName(editionId, folio) {
 module.exports = {
   MONTHS_LONG, MONTHS_ABBR, WEEKDAYS_ABBR, DOW_LETTERS,
   plural, minutesLeft, compareFolio, normalizeFolio,
-  todayISO, parseISO, isoFrom, fmtDate, fmtDateShort, wordCount, pageFileName,
+  todayISO, parseISO, isoFrom, fmtDate, fmtDateShort, clock, wordCount, pageFileName,
 };

@@ -347,10 +347,10 @@ const DIRECT_UPLOAD_OVER_BYTES = 4 * 1024 * 1024;
 const pagePath = (editionId, folio) =>
   `/api/print/editions/${encodeURIComponent(editionId)}/pages/${encodeURIComponent(folio)}`;
 
-// Check in through Storage. → the check-in response, or null when the
-// website has no upload-url yet (an older deployment), so the caller can
-// send the file the old way.
-async function checkinViaStorage({ editionId, folio, bytes, note, keepLock }) {
+// Put a page file in Storage. → its storagePath, or null when the website
+// has no upload-url yet (an older deployment), so the caller can send the
+// file the old way.
+async function putInStorage({ editionId, folio, bytes }) {
   let slot;
   try {
     slot = await call(`${pagePath(editionId, folio)}/upload-url`, { method: 'POST', body: JSON.stringify({}) });
@@ -371,20 +371,55 @@ async function checkinViaStorage({ editionId, folio, bytes, note, keepLock }) {
     err.statusCode = res.status;
     throw err;
   }
-  return await call(`${pagePath(editionId, folio)}/checkin`, {
-    method: 'POST',
-    body: JSON.stringify({ storagePath: slot.storagePath, note, keepLock }),
-  });
+  return slot.storagePath;
+}
+
+const byteSize = (b) => Number(b && (b.byteLength != null ? b.byteLength : b.length)) || 0;
+
+// A copy of a page still open, kept by the website in case InDesign crashes.
+// Not a check-in: no version, and the lock stays. `folios` when the document
+// holds more than one page. A website without the route answers 404.
+async function sendSafetyCopy({ editionId, folio, bytes, folios = [] }) {
+  const names = folios.length > 1 ? folios.join(',') : '';
+  let body;
+  if (byteSize(bytes) > DIRECT_UPLOAD_OVER_BYTES) {
+    const storagePath = await putInStorage({ editionId, folio, bytes });
+    if (!storagePath) throw Object.assign(new Error('The website takes no safety copies yet.'), { statusCode: 404 });
+    body = JSON.stringify({ storagePath, folios: names });
+  } else {
+    body = new FormData();
+    body.append('file', new Blob([bytes], { type: 'application/octet-stream' }), `${folio}.indd`);
+    if (names) body.append('folios', names);
+  }
+  return await call(`${pagePath(editionId, folio)}/safety-copy`, { method: 'POST', body });
+}
+
+// The picture and PDF of a version just checked in, for PageHound. Vercel's
+// limit applies to the two together, so a PDF that will not fit stays behind.
+async function sendPreview({ editionId, folio, version, image, pdf }) {
+  if (!version || !image || byteSize(image) > DIRECT_UPLOAD_OVER_BYTES) return null;
+  const form = new FormData();
+  form.append('version', String(version));
+  form.append('image', new Blob([image], { type: 'image/jpeg' }), `${folio}.jpg`);
+  if (pdf && byteSize(image) + byteSize(pdf) <= DIRECT_UPLOAD_OVER_BYTES) {
+    form.append('pdf', new Blob([pdf], { type: 'application/pdf' }), `${folio}.pdf`);
+  }
+  return await call(`${pagePath(editionId, folio)}/preview`, { method: 'POST', body: form });
 }
 
 async function checkinPage({ editionId, folio, bytes, note = '', keepLock = false }) {
   if (!editionId || !folio || !bytes) {
     throw new Error('checkinPage: editionId + folio + bytes required');
   }
-  const size = Number(bytes.byteLength != null ? bytes.byteLength : bytes.length) || 0;
+  const size = byteSize(bytes);
   if (size > DIRECT_UPLOAD_OVER_BYTES) {
-    const done = await checkinViaStorage({ editionId, folio, bytes, note, keepLock });
-    if (done) return done;
+    const storagePath = await putInStorage({ editionId, folio, bytes });
+    if (storagePath) {
+      return await call(`${pagePath(editionId, folio)}/checkin`, {
+        method: 'POST',
+        body: JSON.stringify({ storagePath, note, keepLock }),
+      });
+    }
   }
   const token = await getAccessToken();
   if (!token) throw new Error('Not signed in');
@@ -451,5 +486,6 @@ module.exports = {
   listEditions, getEdition, getEditionPlan, updateEditionStatus, fetchAssetContent,
   createEdition, updateEdition,
   listEditionPages, checkoutPage, heartbeatPage, checkinPage, breakPageLock,
+  sendSafetyCopy, sendPreview,
   fetchPageBinary, fetchMarketplace, fetchSectionHeaders,
 };
