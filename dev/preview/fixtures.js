@@ -169,6 +169,8 @@
       return { page: pageFile(folio), downloadUrl: `https://storage.example/pages/${folio}.indd` };
     },
     fetchPageBinary: async () => { await NET(); return new ArrayBuffer(2002944); },
+    sendPreview: async () => ({}),
+    sendSafetyCopy: async () => ({ ok: true }),
     heartbeatPage: async ({ folio }) => ({ page: pageFile(folio) }),
     checkinPage: async ({ folio, bytes, note }) => {
       log('checkinPage', [folio, bytes && bytes.byteLength, note]); await NET();
@@ -215,6 +217,10 @@
     },
     findOpenDocByTempPath: (p) => { const n = String(p).split('/').pop(); return isOpen(n) ? { name: n } : null; },
     saveAndReadPageBytes: async ({ fileName: n }) => new ArrayBuffer(state.savedBytes[n] || 1),
+    previewOf: async () => null,
+    previewOfBytes: async () => null,
+    copyOf: async () => new ArrayBuffer(8),
+    changedSince: async () => true,
     readPageBytes: async (n) => {
       if (state.savedBytes[n] == null) throw new Error('not found');
       return new ArrayBuffer(state.savedBytes[n]);

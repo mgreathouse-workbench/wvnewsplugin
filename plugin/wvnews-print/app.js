@@ -154,7 +154,7 @@ if (!persist.checkouts && !persist.spreads) {
 }
 
 // Timers from a previous instance of this file, if the context survived.
-for (const k of ['heartbeatTimer', 'sweepTimer', 'verifyTimer', 'clockTimer', 'themeTimer']) {
+for (const k of ['heartbeatTimer', 'sweepTimer', 'safetyTimer', 'verifyTimer', 'clockTimer', 'themeTimer']) {
   if (persist[k]) { clearInterval(persist[k]); persist[k] = null; }
 }
 

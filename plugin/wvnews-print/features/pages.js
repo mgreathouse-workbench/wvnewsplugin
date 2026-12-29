@@ -38,6 +38,10 @@ const PHASE = {
 const PRINT_WARNING = /^(JUMP [A-Z ]+|HEADLINE CUT OFF|HEADLINE MADE SMALLER|SNIPPET FAILED TO LAND|NO AD WELLS BUILT) — /;
 const HEARTBEAT_MS = 5 * 60 * 1000;   // server lock TTL is 90 minutes
 const SWEEP_MS = 10 * 1000;
+const SAFETY_COPY_MS = 10 * 60 * 1000;
+// Looked at every minute, so a copy put off (the panel busy, a dialog open)
+// is a minute late and not ten.
+const SAFETY_CHECK_MS = 60 * 1000;
 
 function createPages(ctx) {
   const { store, run, api, id, fmt, persist, fail, host, spreadPairs, prefs, heldDisk } = ctx;
@@ -375,6 +379,57 @@ function createPages(ctx) {
     }
   }
 
+  // ── Previews and safety copies ────────────────────────────────────
+  //
+  // Both are for PageHound on the website, and neither may get in the way of
+  // the page itself: a preview goes after its version is in, and is not
+  // waited for.
+
+  function sendPreview(editionId, folio, version, preview) {
+    if (!preview || !version) return;
+    api.sendPreview({ editionId, folio, version, ...preview })
+      .catch((err) => console.warn(`[wvnews-print] ${folio}: preview not sent: ${err.message}`));
+  }
+
+  // Send a copy of every page open in InDesign that has changed in the last
+  // ten minutes, saved or not. A spread or a whole edition is one document,
+  // so one copy, sent under its first page still held.
+  let copying = false;
+  let copyAgainAt = 0;
+  async function safetyCopies() {
+    if (copying || Date.now() < copyAgainAt) return;
+    copying = true;
+    try {
+      const units = [
+        ...held().filter((co) => !co.spread).map((co) => ({ rec: co, ref: co.folio, on: co.folio, folios: [co.folio] })),
+        ...Object.values(allSpreads()).map((sp) => ({
+          rec: sp, ref: sp.key, folios: sp.folios, on: sp.folios.find((f) => recordFor(sp.editionId, f)),
+        })),
+      ];
+      for (const { rec, ref, on, folios } of units) {
+        if (store.state.activity) return;                     // a user action is running
+        const k = key(rec.editionId, ref);
+        const since = Math.max(rec.openedAt || 0, (store.state.copiedAt || {})[k] || 0);
+        if (!on || Date.now() - since < SAFETY_COPY_MS) continue;
+        const doc = id.findOpenDocByTempPath(rec.tempPath);
+        if (!doc) continue;
+        try {
+          if (!(await id.changedSince(doc, rec.fileName, since))) continue;
+          const at = Date.now();
+          const bytes = await id.copyOf(doc);
+          await api.sendSafetyCopy({ editionId: rec.editionId, folio: on, bytes, folios });
+          store.set({ copiedAt: { ...store.state.copiedAt, [k]: at } });
+        } catch (err) {
+          // A website that does not take them yet: ask again in an hour.
+          // Anything else (a dialog open, no network, a lock the heartbeat
+          // will report) is tried again in a minute.
+          if (err.statusCode === 404) { copyAgainAt = Date.now() + 60 * 60 * 1000; return; }
+          console.warn(`[wvnews-print] ${ref}: safety copy not sent: ${err.message}`);
+        }
+      }
+    } finally { copying = false; }
+  }
+
   // ── Check in ──────────────────────────────────────────────────────
 
   // Upload one held page. The window may be open (save it, then read it) or
@@ -418,10 +473,13 @@ function createPages(ctx) {
       throw err;
     }
     setPageFile(co.folio, result.page);
+    const version = result.page && result.page.currentVersion;
+    const preview = doc ? await id.previewOf(doc) : await id.previewOfBytes(bytes);
     if (doc) await id.closePageDoc(doc);
     forget(co.editionId, co.folio);
     refreshOpenDocs();
-    return { version: result.page && result.page.currentVersion, fromDisk };
+    sendPreview(co.editionId, co.folio, version, preview);
+    return { version, fromDisk };
   }
 
   function checkin(folio) {
@@ -787,6 +845,7 @@ function createPages(ctx) {
       keepSpread(current);
       if (store.state.edition && store.state.edition.id === sp.editionId) setPageFile(f, result.page);
       forget(sp.editionId, f);
+      sendPreview(sp.editionId, f, landed[f], split.previews && split.previews[f]);
     }
 
     if (doc) await id.closePageDoc(doc);
@@ -1113,7 +1172,7 @@ function createPages(ctx) {
   // panel reload in a surviving context can never stack two of each.
 
   function stopTimers() {
-    for (const k of ['heartbeatTimer', 'sweepTimer']) {
+    for (const k of ['heartbeatTimer', 'sweepTimer', 'safetyTimer']) {
       if (persist[k]) { clearInterval(persist[k]); persist[k] = null; }
     }
   }
@@ -1122,6 +1181,7 @@ function createPages(ctx) {
     stopTimers();
     persist.sweepTimer = setInterval(() => { sweep().catch(() => {}); }, SWEEP_MS);
     persist.heartbeatTimer = setInterval(() => { heartbeat().catch(() => {}); }, HEARTBEAT_MS);
+    persist.safetyTimer = setInterval(() => { safetyCopies().catch(() => {}); }, SAFETY_CHECK_MS);
   }
 
   // After a reload: resume the timers for pages still held, sweep once
@@ -1225,6 +1285,7 @@ function createPages(ctx) {
         if (store.state.edition && store.state.edition.id === co.editionId) setPageFile(co.folio, r.page);
         forget(co.editionId, co.folio);
         store.set({ message: { kind: 'success', text: `${co.folio} checked in as v${r.page && r.page.currentVersion} when you closed it.` } });
+        sendPreview(co.editionId, co.folio, r.page && r.page.currentVersion, await id.previewOfBytes(bytes));
       } catch (err) {
         // Once per page, not every ten seconds.
         if (store.state.sweepWarned !== co.folio) {
@@ -1242,7 +1303,7 @@ function createPages(ctx) {
     open, show, reopen, ensureFront, checkin, checkinAll, openSpread, openEdition, checkinSpread,
     rebuild, requestBuild, cancelBuild, build, refreshPlacedAds,
     pickSnippet, cancelSnippet, changeSnippet,
-    setAutoCheckin, setSpreadsBeta, resume, stopTimers, sweep, heartbeat,
+    setAutoCheckin, setSpreadsBeta, resume, stopTimers, sweep, heartbeat, safetyCopies,
   };
 }
 

@@ -98,6 +98,12 @@ function createPagesView({ html, cx, fmt, ui }) {
     return rec.restored ? 'Kept from before InDesign closed' : 'Window closed';
   }
 
+  // " · copied 5:31 PM": when the website last got a safety copy of it.
+  function copied(s, editionId, ref) {
+    const at = (s.copiedAt || {})[`${editionId}::${ref}`];
+    return at ? ` · copied ${fmt.clock(at)}` : '';
+  }
+
   // Reopen, for a held page or spread whose window is closed: it opens the
   // file you saved, where Open would download over it.
   function reopenAction(ref, what, busy) {
@@ -110,7 +116,7 @@ function createPagesView({ html, cx, fmt, ui }) {
     return html`<div class="row">
       <span class="cell-folio">${co.folio}</span>
       <span class="cell-main">
-        <span class="row-meta">${whereHeld(co, isOpen)} · ${mins} min left</span>
+        <span class="row-meta">${whereHeld(co, isOpen)} · ${mins} min left${copied(s, co.editionId, co.folio)}</span>
       </span>
       <span class="cell-actions">
         ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: co.folio, disabled: busy, title: 'Bring this page to the front' }) : reopenAction(co.folio, 'page', busy)}
@@ -130,7 +136,7 @@ function createPagesView({ html, cx, fmt, ui }) {
     return html`<div class="row">
       <span class="cell-folio cell-folio--wide">${label}</span>
       <span class="cell-main">
-        <span class="row-meta">${noun} · ${whereHeld(sp, isOpen)} · ${mins} min left</span>
+        <span class="row-meta">${noun} · ${whereHeld(sp, isOpen)} · ${mins} min left${copied(s, cos[0].editionId, sp.key)}</span>
       </span>
       <span class="cell-actions">
         ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: sp.key, disabled: busy, title: `Bring the ${what} to the front` })

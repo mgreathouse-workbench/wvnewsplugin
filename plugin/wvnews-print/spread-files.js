@@ -58,7 +58,7 @@ function excerpt(text, n = 40) {
 
 // ── The factory ────────────────────────────────────────────────────────
 
-function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) {
+function spreadFiles({ host, tempFolder, cloudPageTempName, previewOf = async () => null, trace = () => {} }) {
   const binary = () => require('uxp').storage.formats.binary;
   const str = (v) => { try { return String(v); } catch { return ''; } };
   // UXP enums are objects: `===` between two reads of the same value is false.
@@ -576,7 +576,8 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
   }
 
   // → { threadsAcross: [{ text, pages, unlabelled }] (storiesAcross), gutterItems,
-  //     liners: { overset, doubled, continued, overflowed? }, pages: { [folio]: ArrayBuffer } }
+  //     liners: { overset, doubled, continued, overflowed? }, pages: { [folio]: ArrayBuffer },
+  //     previews: { [folio]: { image, pdf } } } (page-capture.js; a page may have none)
   async function splitSpread({ editionId, key, fileName, doc, pages, folios, cutLiners }) {
     const folder = await tempFolder();
     const all = pages.map((p) => p.folio);
@@ -626,6 +627,7 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
       if (verdict) return verdict;
 
       const out = {};
+      const previews = {};
       for (const p of pages) {
         if (!want.includes(p.folio)) continue;
         let file = null;
@@ -635,6 +637,7 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
           timed(`${p.folio}: replace the page`, () => replacePage(work, file, p.folio));
           timed(`${p.folio}: gutter items`, () => copyGutterItems(work, file, p.folio, gutter));
           await timed(`${p.folio}: save`, () => save(file));
+          previews[p.folio] = await timed(`${p.folio}: preview`, () => previewOf(file));
         } catch (err) {
           throw new Error(`${p.folio} did not split: ${err.message}`);
         } finally {
@@ -647,6 +650,7 @@ function spreadFiles({ host, tempFolder, cloudPageTempName, trace = () => {} }) 
         gutterItems: gutter.map((g) => `${itemName(g.item)} (${g.from} → ${g.to})`),
         liners,
         pages: out,
+        previews,
       };
     } finally {
       await closeNoSave(work);

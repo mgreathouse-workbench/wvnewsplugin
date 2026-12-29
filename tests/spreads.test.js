@@ -71,6 +71,14 @@ function world(t, opts = {}) {
       if (hooks.heartbeat) hooks.heartbeat(folio);
       return { page: { folio, lock: { email: 'me', expiresAt: later() } } };
     },
+    async sendPreview({ folio, version, image }) {
+      calls.push(`preview ${folio} v${version} ${image}`);
+      if (hooks.preview) hooks.preview(folio);
+    },
+    async sendSafetyCopy({ folio, folios, bytes }) {
+      calls.push(`copy ${folio} (${folios.join('+')}) ${bytes.byteLength}`);
+      if (hooks.copy) hooks.copy(folio);
+    },
     async updateEditionStatus(editionId, status) { calls.push(`status ${status}`); },
     async checkinPage({ folio, bytes, note }) {
       calls.push(`checkin ${folio}`);
@@ -131,6 +139,10 @@ function world(t, opts = {}) {
       open.add(fileName);
       return { name: fileName };
     },
+    async previewOf() { return opts.pictures ? { image: 'open', pdf: null } : null; },
+    async previewOfBytes() { return opts.pictures ? { image: 'file', pdf: null } : null; },
+    async copyOf() { return bytesOf(4321); },
+    async changedSince(doc) { return !(opts.untouched || []).includes(doc.name); },
     async saveAndReadPageBytes({ fileName }) { calls.push(`save ${fileName}`); return bytesOf(8888); },
     closeOpenPageDoc: () => ({ found: 0, closed: 0 }),
     async buildEditionPages(...args) { calls.push('build'); return hooks.build ? hooks.build(...args) : { results: [] }; },
@@ -825,4 +837,86 @@ test('the page-edge refusal: several stories, the pasteboard, and an older split
     'A story is threaded across page edges in the A1–A16 document, and only the liners can be cut there. Unthread it, then check in again.');
   assert.equal(threadedStoryLine('Garage sale'), '“Garage sale…”');
   assert.equal(threadedStoryLine({ text: 'Garage sale', pages: ['A1', ''], unlabelled: [] }), '“Garage sale…” (A1 and the pasteboard)');
+});
+
+// ── Previews and safety copies ─────────────────────────────────────────
+
+const TEN = 10 * 60 * 1000;
+const age = (store, ms) => {
+  for (const group of ['checkouts', 'spreads']) for (const r of Object.values(store.state[group] || {})) r.openedAt -= ms;
+};
+
+test('the picture follows the check-in, and a picture that fails costs nothing', async (t) => {
+  const { pages, calls } = world(t, { pictures: true, hooks: { preview: () => { throw new Error('offline'); } } });
+  await pages.open('A1');
+  calls.length = 0;
+  assert.equal(await pages.checkin('A1'), 'A1 checked in as v4.');
+  assert.deepEqual(calls, [`save wv_${ED}_A1.indd`, 'checkin A1', `close wv_${ED}_A1.indd`, 'preview A1 v4 open']);
+});
+
+test('a page checked in when its window closes is pictured from the file', async (t) => {
+  const { pages, calls, open } = world(t, { pictures: true });
+  await pages.open('A1');
+  open.clear();
+  calls.length = 0;
+  await pages.sweep();
+  assert.deepEqual(calls, [`read wv_${ED}_A1.indd`, 'checkin A1', 'preview A1 v4 file']);
+});
+
+test('a page of a spread is pictured by the split', async (t) => {
+  const { pages, calls } = await withSpread(t, { hooks: { split: (a) => ({
+    threadsAcross: [], pages: Object.fromEntries(a.folios.map((f) => [f, bytesOf(1)])), previews: { A3: { image: 'split' } },
+  }) } });
+  await pages.checkinSpread('A2');
+  assert.deepEqual(calls.filter((c) => c.startsWith('preview')), ['preview A3 v5 split']);
+});
+
+test('an open, changed page is copied every ten minutes, and never checked in', async (t) => {
+  const { pages, calls, store } = world(t);
+  await pages.open('A1');
+  calls.length = 0;
+  await pages.safetyCopies();
+  assert.deepEqual(calls, [], 'not in the first ten minutes');
+  age(store, TEN);
+  await pages.safetyCopies();
+  await pages.safetyCopies();
+  assert.deepEqual(calls, ['copy A1 (A1) 4321'], 'once, then ten minutes more');
+  assert.ok(store.state.copiedAt[`${ED}::A1`]);
+  assert.ok(pages.recordFor(ED, 'A1'), 'still checked out');
+});
+
+test('nothing is copied while the panel works, for a closed window, or with no change', async (t) => {
+  const { pages, calls, store, open } = world(t, { untouched: [`wv_${ED}_A4.indd`] });
+  await pages.open('A1');
+  await pages.open('A4');
+  age(store, TEN);
+  calls.length = 0;
+  store.state.activity = { label: 'Checking in' };
+  await pages.safetyCopies();
+  store.state.activity = null;
+  open.delete(`wv_${ED}_A1.indd`);
+  await pages.safetyCopies();
+  assert.deepEqual(calls, []);
+});
+
+test('a spread is one copy, under its first page still held', async (t) => {
+  const { pages, calls, store } = await withSpread(t);
+  age(store, TEN);
+  await pages.safetyCopies();
+  assert.deepEqual(calls, ['copy A2 (A2+A3) 4321']);
+});
+
+test('a failed copy is tried again; a website that takes none is left alone', async (t) => {
+  let status = 500;
+  const { pages, calls, store } = world(t, { hooks: { copy: () => { if (status) throw Object.assign(new Error('no'), { statusCode: status }); } } });
+  await pages.open('A1');
+  age(store, TEN);
+  calls.length = 0;
+  await pages.safetyCopies();
+  status = 404;
+  await pages.safetyCopies();
+  assert.equal(calls.length, 2);
+  await pages.safetyCopies();
+  assert.equal(calls.length, 2);
+  assert.equal(store.state.message, undefined, 'the designer is not bothered with it');
 });
