@@ -49,6 +49,7 @@ function createEditions(ctx) {
         form: null,
         confirmBuild: false,
         snippetChange: null,
+        rebuildAsk: null,
         // A budget or marketplace loaded for a DIFFERENT edition must not
         // survive the switch — the old panel kept showing the previous
         // edition's stories under the new one's name.

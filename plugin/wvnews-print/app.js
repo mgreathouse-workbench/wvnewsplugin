@@ -191,6 +191,7 @@ const store = createStore({
   spreadsBeta: persist.spreadsBeta != null ? !!persist.spreadsBeta : !!prefs.read().spreadsBeta,
   confirmBuild: false,
   snippetChange: null,   // { folio, snippetId, onPage } while a page row asks to confirm
+  rebuildAsk: null,      // { folio, open } while a page row asks before rebuilding
   openDocs: [],
   frontFolio: '',
   sweepWarned: null,
@@ -333,6 +334,9 @@ createEvents({
       openEdition: () => P.openEdition(),
       checkinSpread: (spreadKey) => P.checkinSpread(spreadKey),
       rebuildPage: (folio) => P.rebuild(folio),
+      confirmRebuild: () => P.confirmRebuild(),
+      cancelRebuild: () => P.cancelRebuild(),
+      updateAds: (ref) => P.updateAds(ref),
       buildPages: () => P.requestBuild(),
       confirmBuild: () => P.build(),
       cancelBuild: () => P.cancelBuild(),

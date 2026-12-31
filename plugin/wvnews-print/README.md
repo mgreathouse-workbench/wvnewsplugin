@@ -208,6 +208,12 @@ Opening a page from the panel brings in what changed since, and says what it did
 
 Check the page in to keep the changes. A page opened outside the panel, or already open, is not checked: use Refresh Artwork.
 
+## Ads moved on the grid after a page is built
+
+Open the page and click **Update Ads** under Checked out (`ad-moves.js`). Ads the grid has moved or resized move on the page, new ones are added, and nothing else is touched. An ad no longer on that page's grid is named in Details, never deleted. One moved by hand stays while its place on the grid is the same; a page built before 0.6.2 cannot tell, so there it goes to the grid's place. It is one undo step for each page. Check in to keep it.
+
+**Rebuild** makes the page over and drops work done by hand, so it asks first unless the page is just as it was built.
+
 ## Updates
 
 The panel asks the website for the newest build when it starts, after sign-in and every 30 minutes (`features/updates.js`). When there is a newer one, an **Update required** screen replaces the panel, and **Update** opens the website's install page. While you hold pages you get a warning instead: you can finish and check in, but open and build nothing new.

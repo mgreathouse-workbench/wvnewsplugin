@@ -110,15 +110,22 @@ function createPagesView({ html, cx, fmt, ui }) {
     return ui.action({ label: 'Reopen', action: 'reopenPage', arg: ref, disabled: busy, title: `Open the ${what} you saved again in InDesign` });
   }
 
+  // The grid's ad moves, without a rebuild.
+  function updateAdsAction(ref, what, busy) {
+    return ui.action({ label: 'Update Ads', action: 'updateAds', arg: ref, disabled: busy,
+      title: `Move the ads on this ${what} to where the grid has them now. Stories and photos stay where they are.` });
+  }
+
   function pageHeld(s, co, openNames, busy) {
     const isOpen = openNames.includes(co.fileName);
     const mins = fmt.minutesLeft(co.lock && co.lock.expiresAt, s.now);
     return html`<div class="row">
       <span class="cell-folio">${co.folio}</span>
       <span class="cell-main">
-        <span class="row-meta">${whereHeld(co, isOpen)} · ${mins} min left${copied(s, co.editionId, co.folio)}</span>
+        <span class="row-meta">${isOpen ? `${mins} min left · ${whereHeld(co, isOpen)}` : `${whereHeld(co, isOpen)} · ${mins} min left`}${copied(s, co.editionId, co.folio)}</span>
       </span>
       <span class="cell-actions">
+        ${isOpen ? updateAdsAction(co.folio, 'page', busy) : ''}
         ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: co.folio, disabled: busy, title: 'Bring this page to the front' }) : reopenAction(co.folio, 'page', busy)}
         ${ui.action({ label: 'Check In', action: 'checkin', arg: co.folio, disabled: busy, emphasis: true })}
       </span>
@@ -139,6 +146,7 @@ function createPagesView({ html, cx, fmt, ui }) {
         <span class="row-meta">${noun} · ${whereHeld(sp, isOpen)} · ${mins} min left${copied(s, cos[0].editionId, sp.key)}</span>
       </span>
       <span class="cell-actions">
+        ${isOpen ? updateAdsAction(sp.key, what, busy) : ''}
         ${isOpen ? ui.action({ label: 'Show', action: 'showPage', arg: sp.key, disabled: busy, title: `Bring the ${what} to the front` })
           : sp.fileName ? reopenAction(sp.key, what, busy) : ''}
         ${ui.action({ label: 'Check In', action: 'checkinSpread', arg: sp.key, disabled: busy, emphasis: true, title: `Split the ${what} into its pages and check each one in` })}
@@ -197,11 +205,11 @@ function createPagesView({ html, cx, fmt, ui }) {
       <span class="cell-main">${snippetPicker(s, ed, p, pending, busy || theirs)}</span>
       <span class="cell-state">${state}</span>
       <span class="cell-actions">
-        ${theirs || inSpread ? '' : ui.action({ label: 'Rebuild', action: 'rebuildPage', arg: p.folio, disabled: busy || !file, secondary: true, title: 'Rebuild only this page from the latest grid' })}
+        ${theirs || inSpread ? '' : ui.action({ label: 'Rebuild', action: 'rebuildPage', arg: p.folio, disabled: busy || !file, secondary: true, title: 'Make this page over from the latest grid. To move only its ads, open it and click Update Ads.' })}
         ${isLeft ? openSpreadAction(s, ed, pair, busy) : ''}
         ${primary}
       </span>
-    </div>${pending ? snippetConfirm(s, p, pending, busy) : ''}`;
+    </div>${pending ? snippetConfirm(s, p, pending, busy) : ''}${s.rebuildAsk && s.rebuildAsk.folio === p.folio ? rebuildConfirm(s, p, mineHeld, busy) : ''}`;
   }
 
   // The page's snippet, as a menu: picking one asks first (snippetConfirm).
@@ -249,6 +257,21 @@ function createPagesView({ html, cx, fmt, ui }) {
     </div>`;
   }
 
+  // Asks before a page with work on it is made over, and offers what usually
+  // was wanted: the ads moved.
+  function rebuildConfirm(s, p, mineHeld, busy) {
+    const { open } = s.rebuildAsk;
+    const update = open && mineHeld;
+    return html`<div class="callout callout--negative">
+      <div class="callout-text"><b>Rebuild ${p.folio} and lose the work on it?</b> The page is made over from the grid. Stories, photos and changes placed by hand come off${open ? ', and the open window closes without saving' : ''}. ${update ? 'If only the ads moved, use Update Ads: it leaves the rest of the page alone.' : `If only the ads moved, cancel, open ${p.folio} and click Update Ads: it leaves the rest of the page alone.`}</div>
+      <div class="callout-actions">
+        ${ui.button({ label: 'Cancel', action: 'cancelRebuild', variant: 'secondary', quiet: true })}
+        ${ui.button({ label: 'Rebuild', action: 'confirmRebuild', variant: 'warning', disabled: busy })}
+        ${update ? ui.button({ label: 'Update Ads', action: 'updateAds', arg: p.folio, variant: 'cta', disabled: busy }) : ''}
+      </div>
+    </div>`;
+  }
+
   // Open Spread, on the left page of a pair whose pages both have a file
   // and neither of which you already hold.
   function openSpreadAction(s, ed, pair, busy) {
@@ -279,7 +302,7 @@ function createPagesView({ html, cx, fmt, ui }) {
   function rebuildAll(s, ed, busy) {
     if (s.confirmBuild) {
       return html`<div class="callout callout--negative">
-        <div class="callout-text"><b>Rebuild all ${(ed.pages || []).length} pages?</b> Every page is rebuilt from the grid and checked in as a new version. Changes made by hand in InDesign are replaced.</div>
+        <div class="callout-text"><b>Rebuild all ${(ed.pages || []).length} pages?</b> Every page is rebuilt from the grid and checked in as a new version. Changes made by hand in InDesign are replaced. If only ads moved, open the page and click Update Ads instead.</div>
         <div class="callout-actions">
           ${ui.button({ label: 'Cancel', action: 'cancelBuild', variant: 'secondary', quiet: true })}
           ${ui.button({ label: 'Rebuild All Pages', action: 'confirmBuild', variant: 'warning', disabled: busy })}
