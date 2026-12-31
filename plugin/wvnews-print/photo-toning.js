@@ -13,6 +13,8 @@
 //
 // indesign.js builds this with its own helpers and re-exports the calls.
 
+const { isMissing } = require('./page-art.js');
+
 const KEY = 'wvnews-tone-key';
 const SOURCE = 'wvnews-tone-source';   // the picture the box held when it went out
 const DONE = 'wvnews-toned';           // the finished file it holds now
@@ -70,15 +72,33 @@ function photoToning({ host, classOf, folioOfPage, fetchBinary, writeTemp }) {
     try { return String((frame.allGraphics[0] || {}).space || ''); } catch { return ''; }
   };
 
+  // Where the picture sits in its box, in parts of the box, so it reads the
+  // same in any ruler units and after the box is moved. Null when unreadable.
+  function cropIn(frame) {
+    try {
+      const [t, l, b, r] = Array.from(frame.geometricBounds);
+      const [gt, gl, gb, gr] = Array.from(frame.graphics.item(0).geometricBounds);
+      const crop = [(gt - t) / (b - t), (gl - l) / (r - l), (gb - gt) / (b - t), (gr - gl) / (r - l)];
+      return crop.every(Number.isFinite) ? crop.map((n) => Math.round(n * 1000) / 1000) : null;
+    } catch { return null; }
+  }
+  // Whether the picture was moved, zoomed or its box reshaped since the panel
+  // placed it. Null when the box does not say how it was placed.
+  function croppedSince(frame, asked) {
+    const now = asked && asked.crop ? cropIn(frame) : null;
+    return now ? now.some((n, i) => Math.abs(n - asked.crop[i]) > 0.01) : null;
+  }
+
   function photoAsked(frame) {
     try { return JSON.parse(read(frame, PHOTO) || 'null'); } catch { return null; }
   }
 
   // Say which story photo a box was just given. What it held before is gone,
-  // and so is any toning of it.
+  // and so is any toning of it. Called once the photo is fitted: how it sits
+  // then is what tells a crop made on the page later.
   function stampPhoto(frame, story, photo) {
     try {
-      frame.insertLabel(PHOTO, JSON.stringify({ story: String((story && story.id) || ''), url: String((photo && photo.url) || '').split(/[?#]/)[0], file: nameIn(frame) }));
+      frame.insertLabel(PHOTO, JSON.stringify({ story: String((story && story.id) || ''), url: String((photo && photo.url) || '').split(/[?#]/)[0], file: nameIn(frame), crop: cropIn(frame) }));
       for (const k of [KEY, SOURCE, DONE]) frame.insertLabel(k, '');
     } catch { /* takes no label */ }
   }
@@ -110,6 +130,7 @@ function photoToning({ host, classOf, folioOfPage, fetchBinary, writeTemp }) {
           out.push({
             id: `${doc.name}#${frame.id}`, docName: doc.name, frameId: frame.id, folio: folioOfPage(doc, page) || '',
             label, storyId: story, url: (asked && asked.url) || '',
+            missing: !!link && isMissing(link), cropped: croppedSince(frame, asked),
             linkName, path: link ? String(link.filePath || '') : '',
             key: read(frame, KEY), source, done,
             space: spaceIn(frame), isStory: !!story || /^(photo|mug)/i.test(label),
@@ -142,9 +163,9 @@ function photoToning({ host, classOf, folioOfPage, fetchBinary, writeTemp }) {
     return result;
   }
 
-  // Put a finished picture in a photo's box, at the size and crop the old one
-  // had. A picture of another shape fills the box instead: { reshaped: true }.
-  function swap(id, frame, photo, path, done) {
+  // Put a picture in a photo's box, at the size and crop the old one had. A
+  // picture of another shape fills the box instead. → whether it had the shape
+  function putIn(id, frame, path) {
     const old = frame.graphics.length ? Array.from(frame.graphics.item(0).geometricBounds) : null;
     frame.place(path);
     const now = frame.graphics.length ? frame.graphics.item(0) : null;
@@ -155,6 +176,39 @@ function photoToning({ host, classOf, folioOfPage, fetchBinary, writeTemp }) {
     else { try { frame.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch { /* as placed */ } }
     const link = linkOf(now);
     if (link) link.unlink();   // embeds it
+    return same;
+  }
+
+  // Whether the file has the shape of the picture in the box, tried in a copy
+  // of the box.
+  function fits(frame, path) {
+    const shape = ([t, l, b, r]) => (r - l) / (b - t);
+    const probe = frame.duplicate();
+    try {
+      const old = shape(Array.from(probe.graphics.item(0).geometricBounds));
+      probe.place(path);
+      return Math.abs(shape(Array.from(probe.graphics.item(0).geometricBounds)) / old - 1) < 0.01;
+    } finally { probe.remove(); }
+  }
+
+  // A story's photo again: its file put back, or the story's new one.
+  // `sameShape`: only if it has the shape of the one there. → whether it went in
+  function replacePhoto(id, photo, path, story, want, { sameShape = false } = {}) {
+    const frame = frameOf(photo);
+    if (sameShape && !fits(frame, path)) return false;
+    const was = photoAsked(frame);
+    const same = putIn(id, frame, path);
+    stampPhoto(frame, story, want);
+    // A crop made on the page is still one, so the next new photo asks.
+    if (same && photo.cropped !== false) {
+      const now = photoAsked(frame);
+      if (now) frame.insertLabel(PHOTO, JSON.stringify({ ...now, crop: (was && was.crop) || null }));
+    }
+    return true;
+  }
+
+  function swap(id, frame, photo, path, done) {
+    const same = putIn(id, frame, path);
     frame.insertLabel(DONE, done);
     frame.insertLabel(SOURCE, nameIn(frame));
     if (!photo.url) frame.insertLabel(PHOTO, '');   // it was toned from another picture
@@ -266,7 +320,7 @@ function photoToning({ host, classOf, folioOfPage, fetchBinary, writeTemp }) {
     return placeToned([{ photo, path, done: `auto-${mode}` }])[0];
   }
 
-  return { stampPhoto, listPhotos, placeToned, chooseToningFolder, exportForToning, importToned, placeTonedFrom };
+  return { step, replacePhoto, stampPhoto, listPhotos, placeToned, chooseToningFolder, exportForToning, importToned, placeTonedFrom };
 }
 
 module.exports = { photoToning, keyIn, toneFileName, newestByKey, OUT_FOLDER, IN_FOLDER };

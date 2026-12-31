@@ -58,7 +58,7 @@ function world(t, opts = {}) {
       if (locks[folio]) throw err(423, 'Page is checked out', locks[folio]);
       return {
         downloadUrl: `https://x/${folio}`,
-        page: { folio, currentVersion: versions[folio], lock: { email: 'me', expiresAt: later() } },
+        page: { folio, currentVersion: versions[folio], signoff: (opts.signoffs || {})[folio] || null, lock: { email: 'me', expiresAt: later() } },
       };
     },
     async fetchPageBinary(url) {
@@ -70,6 +70,10 @@ function world(t, opts = {}) {
       calls.push(`heartbeat ${folio}`);
       if (hooks.heartbeat) hooks.heartbeat(folio);
       return { page: { folio, lock: { email: 'me', expiresAt: later() } } };
+    },
+    async recordPlacement(p) {
+      if (hooks.record) hooks.record(p);
+      calls.push(`record ${p.assetId} on ${p.pageAssignment}`);
     },
     async sendPreview({ folio, version, image }) {
       calls.push(`preview ${folio} v${version} ${image}`);
@@ -132,7 +136,7 @@ function world(t, opts = {}) {
     openDocumentNames: () => [...open],
     activeDocument: () => ({ name: [...open][0] || '' }),
     activeDocIsPage: () => ({ ok: false }),
-    async readPageBytes(fileName) { calls.push(`read ${fileName}`); return bytesOf(7777); },
+    async readPageBytes(fileName) { calls.push(`read ${fileName}`); return bytesOf(opts.diskBytes ? opts.diskBytes() : 7777); },
     async reopenPageFile(fileName) {
       calls.push(`reopen ${fileName}`);
       if (hooks.reopen) hooks.reopen(fileName);
@@ -145,6 +149,10 @@ function world(t, opts = {}) {
     async changedSince(doc) { return !(opts.untouched || []).includes(doc.name); },
     async saveAndReadPageBytes({ fileName }) { calls.push(`save ${fileName}`); return bytesOf(8888); },
     closeOpenPageDoc: () => ({ found: 0, closed: 0 }),
+    async refreshOpenedDoc(doc, args) {
+      const none = { checked: 0, replaced: 0, photos: 0, headers: 0, failed: 0, details: [], waiting: [], swapped: [] };
+      return hooks.art ? { ...none, ...hooks.art(doc, args) } : none;
+    },
     async buildEditionPages(...args) { calls.push('build'); return hooks.build ? hooks.build(...args) : { results: [] }; },
   };
 
@@ -919,4 +927,71 @@ test('a failed copy is tried again; a website that takes none is left alone', as
   await pages.safetyCopies();
   assert.equal(calls.length, 2);
   assert.equal(store.state.message, undefined, 'the designer is not bothered with it');
+});
+
+// ── The latest artwork, when a page opens (page-art.js) ────────────────
+
+const swap = (assetId, folio) => ({ assetId, pieceKey: null, frameLabel: `order-${assetId}`, folio });
+
+test('Open brings in newer ads and says so; the System is told at check-in, not before', async (t) => {
+  const { pages, calls } = world(t, { hooks: { art: () => ({ checked: 2, replaced: 1, photos: 1, details: ['order-7: artwork placed'], swapped: [swap('7', 'A1')] }) } });
+  const r = await pages.open('A1');
+  assert.equal(r.kind, 'success');
+  assert.match(r.text, /^A1 is open in InDesign\. Brought in 1 ad and 1 photo\. Check in to save it\.$/);
+  assert.ok(!calls.some((c) => c.startsWith('record')));
+  await pages.checkin('A1');
+  assert.ok(calls.indexOf('record 7 on A1') > calls.indexOf('checkin A1'));
+});
+
+test('a signed-off page is held; one saved again since it was approved is not', async (t) => {
+  let holds;
+  const hooks = { art: (doc, a) => { holds = a.holds; return a.holds.length ? { waiting: ['order-7: v2 is approved, v1 is on the page'] } : {}; } };
+  const w = world(t, { hooks, versions: { A1: 3, A2: 6, A3: 4, A4: 2 }, signoffs: { A1: { status: 'approved', version: 3 }, A2: { status: 'approved', version: 5 }, A4: { status: 'press', version: 1 } } });
+  const r = await w.pages.open('A1');
+  assert.deepEqual(holds, ['A1']);
+  assert.equal(r.kind, 'warning');
+  assert.match(r.text, /A1 is signed off, so newer artwork was left out/);
+  assert.match(r.details, /v2 is approved/);
+  assert.equal(await w.pages.open('A2'), 'A2 is open in InDesign.');
+  assert.deepEqual(holds, []);
+  await w.pages.open('A4');
+  assert.deepEqual(holds, ['A4']);
+});
+
+test('a check that fails never stops the page from opening', async (t) => {
+  const { pages, store } = world(t, { hooks: { art: () => { throw new Error('HTTP 503'); } } });
+  const r = await pages.open('A1');
+  assert.match(r.text, /A1 is open in InDesign\. Could not check A1 for newer ads and photos: HTTP 503/);
+  assert.equal(Object.keys(store.state.checkouts).length, 1);
+});
+
+test('a spread is checked once, and each page\'s ads are recorded under that page', async (t) => {
+  let n = 0;
+  const { pages, calls } = world(t, { hooks: { art: () => { n++; return { replaced: 2, swapped: [swap('7', 'A2'), swap('8', 'A3')] }; } } });
+  const r = await pages.openSpread('A2');
+  assert.equal(n, 1);
+  assert.match(r.text, /Brought in 2 ads\. Check in to save them\./);
+  await pages.checkinSpread('A2');
+  assert.deepEqual(calls.filter((c) => c.startsWith('record')), ['record 7 on A2', 'record 8 on A3']);
+});
+
+test('the System being down does not undo a check-in', async (t) => {
+  const { pages } = world(t, { hooks: { art: () => ({ replaced: 1, swapped: [swap('7', 'A1')] }), record: () => { throw new Error('HTTP 500'); } } });
+  await pages.open('A1');
+  const r = await pages.checkin('A1');
+  assert.equal(r.kind, 'warning');
+  assert.match(r.text, /A1 checked in as v4\. The System could not be told about 1 updated ad/);
+});
+
+test('closed after saving, the ads are recorded; closed without saving them, they are not', async (t) => {
+  for (const [saved, sent] of [[9000, ['record 7 on A1']], [5000, []]]) {
+    let size = 5000;
+    const { pages, calls, open } = world(t, { diskBytes: () => size, hooks: { art: () => ({ replaced: 1, swapped: [swap('7', 'A1')] }) } });
+    await pages.open('A1');
+    size = saved;
+    open.clear();
+    await pages.sweep();
+    assert.ok(calls.includes('checkin A1'));
+    assert.deepEqual(calls.filter((c) => c.startsWith('record')), sent);
+  }
 });

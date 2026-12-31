@@ -195,6 +195,19 @@ An editor marks a photo **Mugshot** in the story's Photos list on the website. I
 - **By hand:** **Export** copies the ticked originals to `To Tone` in a folder you choose once. Tone them and save them in `Finished`, as TIFF, PSD, JPEG or PNG. Keep the end of the file name (`tone-k3f9a2`): it says which box the photo belongs to. **Import Finished** puts each one in its box at the same size and crop and embeds it, so it travels with the page.
 - **Automatically (beta):** the website tones the photo (`POST /api/print/tone`, `src/lib/photo-tone.js` there) to gray or CMYK, by the page's press color or your choice. Its ink limit (240%) and tone settings are common newsprint values, not yet our press's own.
 
+## Artwork: embedded, and up to date
+
+Ads, story photos and banners are embedded as they are placed (`page-art.js`). They used to stay linked to the plugin's temp folder on the Mac that placed them, and showed red question marks everywhere else. Check In also embeds any still linked there.
+
+Opening a page from the panel brings in what changed since, and says what it did:
+
+- **Ads:** the artwork approved for the run, at the size sold. Never a proof waiting for approval.
+- **Story photos:** the story's new photo, unless the one on the page was cropped or toned. Then it is only named.
+- **Missing files:** put back, keeping the crop.
+- **A page approved or sent to press in PageHound** is not changed. What is waiting is listed, and **Refresh Artwork** (Display ads) brings it in.
+
+Check the page in to keep the changes. A page opened outside the panel, or already open, is not checked: use Refresh Artwork.
+
 ## Roadmap (not built yet)
 
 - CopyFit / HeadFit auto-fit equivalents (Blox's `copyFit.jsxbin` / `headFit.jsxbin`)

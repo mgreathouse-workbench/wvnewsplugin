@@ -22,6 +22,7 @@ const fake = {
   app: null,
   EmptyFrameFittingOptions: { CONTENT_TO_FRAME: 'CONTENT_TO_FRAME' },
   FitOptions: { CONTENT_TO_FRAME: 'CONTENT_TO_FRAME' },
+  ScriptLanguage: {}, UndoModes: {}, UserInteractionLevels: {},
 };
 const written = [];
 const fakeUxp = {
@@ -84,7 +85,7 @@ function pageWithLabels(labels, { withGraphic = [] } = {}) {
     pages: { item: () => page },
     swatches: { item: () => 'None' },
   };
-  fake.app = { documents: { length: 1, item: () => doc }, activeDocument: doc };
+  fake.app = { documents: { length: 1, item: () => doc }, activeDocument: doc, scriptPreferences: {}, doScript: (fn) => fn() };
   const byLabel = Object.fromEntries(items.map((it) => [it.label, it]));
   return byLabel;
 }

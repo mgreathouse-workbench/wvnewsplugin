@@ -20,6 +20,7 @@ const fake = {
   ScriptLanguage: { UXPSCRIPT: 'UXPSCRIPT' },
   UndoModes: { ENTIRE_SCRIPT: 'ENTIRE_SCRIPT', FAST_ENTIRE_SCRIPT: 'FAST_ENTIRE_SCRIPT' },
   Justification: { LEFT_JUSTIFIED: 'LEFT_JUSTIFIED' },
+  UserInteractionLevels: {},
   EmptyFrameFittingOptions: { CONTENT_TO_FRAME: 'CONTENT_TO_FRAME' },
   FitOptions: { CONTENT_TO_FRAME: 'CONTENT_TO_FRAME' },
 };
@@ -168,6 +169,7 @@ function open(...docs) {
     documents: { length: docs.length, item: (i) => docs[i] },
     activeDocument: docs[0],
     selection: [],
+    scriptPreferences: {},
     doScript(fn) { return fn(); },
   };
 }

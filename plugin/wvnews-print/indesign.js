@@ -38,6 +38,7 @@ const { pageKind, planPage, matchStories } = require('./page-layouts.js');
 const { spreadFiles, nearestFolio, FOLIO_KEY, PB_KEY, SPREAD_KEY } = require('./spread-files.js');
 const { pageCapture } = require('./page-capture.js');
 const { photoToning } = require('./photo-toning.js');
+const { pageArt, placeArt, embedLocal } = require('./page-art.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
 // to the Exponent Telegram broadsheet; this names that assumption so it can
@@ -725,7 +726,7 @@ function _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt) {
     try { rect.label = 'wvnhdr-start:' + slug; } catch (e) {}
     try { rect.strokeWeight = 0; } catch (e) {}
     try { rect.strokeColor = doc.swatches.itemByName('None'); } catch (e) {}
-    rect.place(tempPath);
+    placeArt(rect, tempPath);
     try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
     try { para.leading = hPt; para.spaceBefore = 2; para.spaceAfter = 1; } catch (e) {}
     return true;
@@ -881,7 +882,7 @@ function _syncColumnHeaders(id, doc, frame, headerUrls) {
         rect.label = 'wvnhdr-col:' + active.slug;
         try { rect.strokeWeight = 0; } catch (e) {}
         try { rect.strokeColor = doc.swatches.itemByName('None'); } catch (e) {}
-        rect.place(tempPath);
+        placeArt(rect, tempPath);
         try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
         try {
           const tfp = col.textFramePreferences;
@@ -1050,7 +1051,7 @@ function placeLinerPhoto(id, doc, frame, anchor, tempPath) {
       const rect = ip.rectangles.add({ geometricBounds: [0, 0, hPt, wPt] });
       try { rect.strokeWeight = 0; } catch (e) {}
       try { rect.strokeColor = doc.swatches.itemByName('None'); } catch (e) {}
-      rect.place(tempPath);
+      placeArt(rect, tempPath);
       try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
       // Make the line tall enough for the portrait + a little room below.
       try { para.leading = hPt + 4; para.spaceAfter = 5; } catch (e) {}
@@ -1828,9 +1829,9 @@ async function placePhotoInSelection(photo, story) {
           const buf = await fetchBinary(photo.url);
           const ext = (photo.url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
           const tempPath = await writeTemp(`${story.id}-photo.${ext}`, buf);
-          frame.place(tempPath);
-          toning.stampPhoto(frame, story, photo);
+          placeArt(frame, tempPath);
           try { frame.fit(id.FitOptions.PROPORTIONALLY); } catch {}
+          toning.stampPhoto(frame, story, photo);
           const caption = frameNamed(itemsOnPage(pc), 'captionFrame');
           if (caption) {
             caption.parentStory.contents = '';   // an earlier photo's words
@@ -2293,8 +2294,8 @@ async function placeStoryPhoto(frame, story, created = {}) {
   const fill = async (box, photo, name) => {
     if (!box || !photo || !photo.url) return false;
     const ok = await placeUrlIntoFrame(box, photo.url, `${story.id || 'story'}-${name}`);
-    if (ok) toning.stampPhoto(box, story, photo);
     if (ok) { try { box.fit(host().FitOptions.FILL_PROPORTIONALLY); } catch { /* as placed */ } }
+    if (ok) toning.stampPhoto(box, story, photo);
     return ok;
   };
   const { photo, mugs } = photosFor(story);
@@ -3270,9 +3271,9 @@ async function flowIntoFrame(frame, bindKind, value, styleHint, styleMap, story)
     const buf = await fetchBinary(photo.url);
     const ext = (photo.url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
     const tempPath = await writeTemp(`${story.id}-${bindKind}.${ext}`, buf);
-    frame.place(tempPath);
-    toning.stampPhoto(frame, story, photo);
+    placeArt(frame, tempPath);
     try { frame.fit(id.FitOptions.PROPORTIONALLY); } catch {}
+    toning.stampPhoto(frame, story, photo);
     return;
   }
   if (frame.parentStory) {
@@ -3724,9 +3725,9 @@ async function placeAndBindStoryBlock(blockId, story, anchor, styleMap = null) {
         const buf = await fetchBinary(url);
         const ext = (url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
         const tempPath = await writeTemp(`${story.id}-photo.${ext}`, buf);
-        photoRect.place(tempPath);
-        toning.stampPhoto(photoRect, story, { url });
+        placeArt(photoRect, tempPath);
         try { photoRect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch {}
+        toning.stampPhoto(photoRect, story, { url });
         try { photoRect.insertLabel('wvnews-asset-id', String(story.id)); } catch {}
         framesBound.push('photo');
       } catch (e) {
@@ -5053,7 +5054,7 @@ async function placeUrlIntoFrame(frame, url, namePrefix) {
     })();
     const tempPath = await writeTemp(`${namePrefix}.${ext}`, buf);
     if (typeof frame.place === 'function') {
-      frame.place(tempPath);
+      placeArt(frame, tempPath);
       return true;
     }
   } catch (e) {
@@ -5933,7 +5934,7 @@ async function placeAdSlotsForPage(doc, pageObj, planPage, contentByKey, diag) {
           } catch (e) {
             console.warn('[wvnews-print] could not preset fitting for', frameLabel, e?.message || e);
           }
-          rect.place(tempPath);
+          placeArt(rect, tempPath);
           stampArtVersion(rect, content.artVersion);
           try {
             rect.fit(id.FitOptions.CONTENT_TO_FRAME);
@@ -6013,7 +6014,7 @@ async function placeAdSized(asset) {
             try { rect.label = frameLabel; } catch (e) {}
             try { rect.strokeWeight = 0; } catch (e) {}
             try { applyTextWrap(rect, AD_WRAP_PT); } catch (e) {}
-            rect.place(tempPath);
+            placeArt(rect, tempPath);
             stampArtVersion(rect, asset.artVersion);
             try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
           } finally {
@@ -6052,7 +6053,7 @@ function placedAdOrderIdsOnActivePage() {
   return out;
 }
 
-// ── Refresh the ads already on this page ─────────────────────────────
+// ── Refresh the artwork already on a page ────────────────────────────
 //
 // An ad's artwork is placed ONCE, while Build Pages runs. A proof approved
 // afterwards changes nothing about the page already built: it still holds the
@@ -6060,108 +6061,38 @@ function placedAdOrderIdsOnActivePage() {
 // every manual change the designer has made since, which is too high a price
 // for one late approval.
 //
-// This re-places only the wells whose artwork has arrived, in the document
-// that is open, and leaves everything else exactly as it is.
-//
-// It works off the frame LABELS the build wrote — `order-<id>` and
-// `filler-<id>` — so it operates on the artist's real page rather than on a
-// plan, and a frame they moved or resized keeps its new geometry. The frame
-// is still the sold size as far as this is concerned; only its contents
-// change.
+// This re-places only what changed, or whose file is missing, and leaves
+// everything else exactly as it is (page-art.js). It works off the frame
+// LABELS the build wrote, so it operates on the artist's real page rather
+// than on a plan, and a frame they moved or resized keeps its new geometry.
 //
 // Tina 2026-11-09: a piece's well is `order-<id>#<piece>`. Its artwork is that
-// piece's approved proof, so the refetch asks for the order id WITH ?piece=;
-// the label read whole would ask for an order called "<id>#<piece>" and 404.
+// piece's approved proof, so the refetch asks for the order id WITH ?piece=.
 //
 // Michael 2026-12-17: a well that already holds art is swapped too when newer
 // artwork is approved for this run — the version stamped on the frame (or,
 // for a frame placed before stamping, the one the System recorded) differs
-// from the version that prints now. `swapped` lists the order wells that
-// changed, for the caller to record, which clears the System's "On the page
-// with older artwork" flag.
-async function refreshPlacedAdsOnActivePage(editionId) {
-  const id = host();
-  const pc = pageContext();
-  const { doc } = pc;
+// from the version that prints now.
+const { updateArt } = pageArt({
+  host, toning, itemsOnPage, parseAdFrameLabel, fetchAssetContent, fetchBinary, writeTemp, artVersionOn, stampArtVersion,
+});
+
+// The page being worked on, for the Refresh Artwork button.
+async function refreshPlacedAdsOnActivePage(editionId, { stories = null, headers = null } = {}) {
   if (!editionId) throw new Error('No edition selected.');
+  const pc = pageContext();
+  const r = await updateArt(pc.doc, [pc], { editionId, stories, headers });
   // The page's own file and folio, for the placement records: in a spread,
   // not the spread's name, and not every ad on it under one folio (§6.3).
-  const where = { folio: pc.folio, fileName: pc.fileName };
+  const swapped = r.swapped.map(({ folio, ...ad }) => ad);
+  return { ...r, swapped, folio: pc.folio, fileName: pc.fileName };
+}
 
-  // Every labelled ad well on this page, with its holding caption if it has
-  // one. The caption is a separate frame the build labelled
-  // `<frameLabel>-holding`, and it must go when real artwork lands or the
-  // order number prints over the ad.
-  const wells = [];
-  const captions = {};
-  for (const it of itemsOnPage(pc)) {
-    try {
-      const label = String(it.label || '');
-      const ad = parseAdFrameLabel(label);
-      if (!ad) continue;
-      // Keyed by the well's label exactly as written, as `w.frameLabel` is.
-      if (ad.holding) { captions[label.slice(0, -'-holding'.length)] = it; continue; }
-      wells.push({ frame: it, kind: ad.kind, assetId: ad.id, pieceKey: ad.pieceKey, frameLabel: label });
-    } catch (e) { /* skip an item we cannot read */ }
-  }
-  if (!wells.length) return { checked: 0, replaced: 0, unchanged: 0, failed: 0, details: [], swapped: [], ...where };
-
-  let replaced = 0, unchanged = 0, failed = 0;
-  const details = [];
-  const swapped = [];
-  for (const w of wells) {
-    try {
-      const content = await fetchAssetContent(editionId, w.kind, w.assetId, w.pieceKey);
-      if (!content || !content.fileUrl) {
-        unchanged++;
-        details.push(`${w.frameLabel}: still no approved artwork`);
-        continue;
-      }
-      // Already holding a graphic? Then it stays, unless newer artwork is
-      // approved for this run. Re-placing current art would be slow and
-      // would reset any crop the designer applied.
-      let hasGraphic = false;
-      try { hasGraphic = (w.frame.graphics && w.frame.graphics.length > 0); } catch (e) {}
-      const now = content.artVersion != null && content.artVersion !== '' ? String(content.artVersion) : '';
-      let was = '';
-      if (hasGraphic) {
-        was = artVersionOn(w.frame) || (content.placedVersion != null ? String(content.placedVersion) : '');
-        if (!now || !was || was === now) {
-          unchanged++;
-          details.push(`${w.frameLabel}: artwork already placed${now && was === now ? ` (v${now}, current)` : ''}`);
-          continue;
-        }
-      }
-
-      const buf = await fetchBinary(content.fileUrl);
-      const ext = (String(content.fileUrl).split('?')[0].split('.').pop() || 'pdf').slice(0, 4);
-      // The version in the name: InDesign links the file at this path, and a
-      // second swap into the same frame must not reuse the first one's file.
-      const tempPath = await writeTemp(`${w.frameLabel}-refresh${now ? `-v${now}` : ''}.${ext}`, buf);
-      try {
-        w.frame.frameFittingOptions.fittingOnEmptyFrame = id.EmptyFrameFittingOptions.CONTENT_TO_FRAME;
-      } catch (e) {}
-      w.frame.place(tempPath);
-      stampArtVersion(w.frame, now);
-      try { w.frame.fit(id.FitOptions.CONTENT_TO_FRAME); } catch (e) {
-        console.warn('[wvnews-print] refresh: fit failed for', w.frameLabel, e?.message || e);
-      }
-      // The grey holding fill and its caption are now wrong.
-      try { w.frame.fillColor = doc.swatches.item('None'); } catch (e) {}
-      try { w.frame.strokeWeight = 0; } catch (e) {}
-      const cap = captions[w.frameLabel];
-      if (cap) { try { cap.remove(); } catch (e) {} }
-      replaced++;
-      if (w.kind === 'order') swapped.push({ assetId: w.assetId, pieceKey: w.pieceKey || null, frameLabel: w.frameLabel });
-      details.push(`${w.frameLabel}: ${was ? `newer artwork placed (v${was} → v${now})` : 'artwork placed'}`
-        + `${content.advertiser ? ` — ${content.advertiser}` : ''}`);
-    } catch (e) {
-      failed++;
-      details.push(`${w.frameLabel}: FAILED — ${e?.message || e}`);
-      console.warn('[wvnews-print] refresh failed for', w.frameLabel, e?.message || e);
-    }
-  }
-  return { checked: wells.length, replaced, unchanged, failed, details, swapped, ...where };
+// Every page of a document just opened. `holds`: folios to leave as they are.
+async function refreshOpenedDoc(doc, { editionId, holds = [], stories = null, headers = null }) {
+  const pages = [];
+  for (let i = 0; i < doc.pages.length; i++) pages.push(contextFor(doc, doc.pages.item(i)));
+  return await updateArt(doc, pages, { editionId, holds, stories, headers });
 }
 
 // Page count of the active document (for Full-Color page gating).
@@ -7173,6 +7104,7 @@ function openDocumentNames() {
 // (e.g. close on check-in, keep open on "save without checking in").
 async function saveAndReadPageBytes({ doc, fileName }) {
   const target = doc || activeDocument();
+  embedLocal(target);   // a page opened before the plugin embedded what it places
   try { await target.save(); }
   catch (e) {
     // Some InDesign builds require an explicit destination on the
@@ -7228,9 +7160,13 @@ async function closePageDoc(doc) {
 // (spread-files.js; DESIGN-spread-documents.md §3 and §10). The run document
 // and the page files are named like every checked-out page, so
 // findOpenDocByTempPath and bringPageToFront find the run's window.
-const { assembleSpread, splitSpread } = spreadFiles({
+const { assembleSpread, splitSpread: splitOpenSpread } = spreadFiles({
   host, tempFolder, cloudPageTempName, previewOf: (doc) => capture.previewOf(doc),
 });
+async function splitSpread(args) {
+  if (args.doc) embedLocal(args.doc);
+  return await splitOpenSpread(args);
+}
 
 module.exports = {
   placeTemplate, flowIntoSelectedFrame, placePhotoInSelection, placeMarketplaceBlock,
@@ -7246,7 +7182,7 @@ module.exports = {
   activeDocument, activePageLabel, activeDocFolio, activePageFileName, pageContext, pageContextOf,
   itemsOnPage, placeMarketplaceBlockAt,
   placeAdSized, placedAdOrderIdsOnActivePage, activeDocPageCount,
-  refreshPlacedAdsOnActivePage, slotIdentity,
+  refreshPlacedAdsOnActivePage, refreshOpenedDoc, slotIdentity,
   openDownloadedPage, reopenPageFile, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
   assembleSpread, splitSpread,
   previewOf: capture.previewOf, previewOfBytes: capture.previewOfBytes,

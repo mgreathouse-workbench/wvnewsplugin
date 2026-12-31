@@ -166,7 +166,7 @@ function createBudget(ctx) {
       const stories = pagesWithStories()[folio] || [];
       if (!stories.length) throw fail(`No stories are assigned to ${folio}.`);
 
-      await ctx.pages.ensureFront(folio, progress);
+      const art = await ctx.pages.ensureFront(folio, progress);
       progress(`placing ${fmt.plural(stories.length, 'story', 'stories')}`);
       const result = await id.autoPaginatePage(profile, folio, stories, store.state.budget.styleMap, {
         folios: (ed.pages || []).map((p) => p.folio),
@@ -196,7 +196,11 @@ function createBudget(ctx) {
       try { await fetchInto(); } catch { /* the placement stands; badges refresh next load */ }
       const text = `Placed ${result.successCount} of ${fmt.plural(result.totalStories, 'story', 'stories')} on ${folio}.`;
       const complete = result.successCount === result.totalStories;
-      return { kind: complete ? 'success' : 'warning', text, details: lines.join('\n') };
+      if (art && art.details) lines.push(...art.details.split('\n'));
+      return {
+        kind: complete && !(art && art.kind === 'warning') ? 'success' : 'warning',
+        text: art ? `${text} ${art.text}` : text, details: lines.join('\n'),
+      };
     });
   }
 

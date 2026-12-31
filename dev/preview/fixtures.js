@@ -266,6 +266,7 @@
       log('buildEditionPages', [pages.map((p) => p.folio)]);
       return { built: results.length, failed: 0, results };
     },
+    refreshOpenedDoc: async () => ({ checked: 0, replaced: 0, photos: 0, headers: 0, failed: 0, details: [], waiting: [], swapped: [] }),
     refreshPlacedAdsOnActivePage: async () => ({ checked: 2, replaced: 1, unchanged: 1, failed: 0, details: ['order-TESTED-ad-05: replaced', 'order-TESTED-ad-09: still no approved artwork'] }),
     // budget
     verifyPlacedAssets: async () => ({ docNames: state.open.slice(), assetIds: state.open.includes('wv_EXT_101726_A1.indd') ? ['TESTED-story-01', 'TESTED-story-15'] : [] }),

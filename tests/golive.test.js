@@ -20,6 +20,7 @@ const fake = {
   app: null,
   EmptyFrameFittingOptions: { CONTENT_TO_FRAME: 'CONTENT_TO_FRAME' },
   FitOptions: { CONTENT_TO_FRAME: 'CONTENT_TO_FRAME' },
+  ScriptLanguage: {}, UndoModes: {}, UserInteractionLevels: {},
 };
 const written = [];
 const fakeUxp = {
@@ -90,7 +91,7 @@ function pageWith(labels, { withGraphic = [], art = {}, folio = 'A6' } = {}) {
     swatches: { item: () => 'None' },
     extractLabel: (k) => (k === 'wvnews-folio' ? folio : ''),
   };
-  fake.app = { documents: { length: 1, item: () => doc }, activeDocument: doc };
+  fake.app = { documents: { length: 1, item: () => doc }, activeDocument: doc, scriptPreferences: {}, doScript: (fn) => fn() };
   return Object.fromEntries(items.map((it) => [it.label, it]));
 }
 
