@@ -766,7 +766,7 @@ test('Rebuild on one page builds only it, from the whole edition, so Build still
     return { results: [{ folio: 'A3', saved: true, placed: true, version: 5, diag: ['JUMP NOT UPDATED — the rest of "DATA CENTER" …'] }] };
   };
   const { pages } = world(t, { hooks: { build } });
-  const r = await pages.rebuild('A3');
+  const r = await pages.rebuild('A3', { sure: true });
   assert.deepEqual(seen, { folios: FOLIOS_EXT, opts: { only: ['A3'] } });
   assert.equal(r.kind, 'warning');
   assert.equal(r.text, 'Rebuilt A3 as v5. 1 warning: see Details.');

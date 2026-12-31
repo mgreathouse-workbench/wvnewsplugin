@@ -39,6 +39,7 @@ const { spreadFiles, nearestFolio, FOLIO_KEY, PB_KEY, SPREAD_KEY } = require('./
 const { pageCapture } = require('./page-capture.js');
 const { photoToning } = require('./photo-toning.js');
 const { pageArt, placeArt, embedLocal } = require('./page-art.js');
+const { adMoves, stampGrid } = require('./ad-moves.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
 // to the Exponent Telegram broadsheet; this names that assumption so it can
@@ -5839,6 +5840,48 @@ function slotIdentity(slot) {
   return { kind, id, pieceKey, key, frameLabel: adFrameLabel({ id, pieceKey }) };
 }
 
+// One ad well, empty. Shared by the build and Update Ads, as is fillAdWell.
+function drawAdWell(pageObj, bounds, frameLabel) {
+  const rect = pageObj.rectangles.add({ geometricBounds: bounds });
+  try { rect.label = frameLabel; } catch (e) {}
+  try { rect.strokeWeight = 0; } catch (e) {}
+  // An ad is opaque paper: text must flow around it, not under it.
+  try { applyTextWrap(rect, AD_WRAP_PT); } catch (e) {}
+  return rect;
+}
+
+// Fit content to frame, set BOTH ways round.
+//
+// The frame is the SOLD SIZE — that is the thing the advertiser paid for and
+// the thing the page was built around — so the artwork is fitted to the
+// frame, never the frame to the artwork. FILL_PROPORTIONALLY would crop an ad
+// that is a hair off its nominal size, and FRAME_TO_CONTENT would resize the
+// sold space.
+//
+// The fitting option is set BEFORE the place so it applies as the graphic
+// lands, and fit() is called after as well, because a frame that already held
+// content ignores fittingOnEmptyFrame. Failures are logged rather than
+// swallowed: silently un-fitted artwork is exactly the bug that is hard to
+// see on a 75-point thumbnail.
+function fillAdWell(id, rect, tempPath, frameLabel, artVersion) {
+  try {
+    rect.frameFittingOptions.fittingOnEmptyFrame = id.EmptyFrameFittingOptions.CONTENT_TO_FRAME;
+  } catch (e) {
+    console.warn('[wvnews-print] could not preset fitting for', frameLabel, e?.message || e);
+  }
+  placeArt(rect, tempPath);
+  stampArtVersion(rect, artVersion);
+  fitAdWell(id, rect, frameLabel);
+}
+function fitAdWell(id, rect, frameLabel) {
+  try {
+    if (rect.graphics && rect.graphics.length === 0) return;   // a holding box
+    rect.fit(id.FitOptions.CONTENT_TO_FRAME);
+  } catch (e) {
+    console.warn('[wvnews-print] fit content-to-frame failed for', frameLabel, e?.message || e);
+  }
+}
+
 // Build every ad well the plan puts on this folio. Returns { placed, missed }.
 //
 // `content` per slot (advertiser, fileUrl) is fetched by the caller, because
@@ -5905,42 +5948,17 @@ async function placeAdSlotsForPage(doc, pageObj, planPage, contentByKey, diag) {
             // gap was 0.625in, whenever the ruler's zero wasn't the page top.
             + ` ${((pb[2] - bounds[2]) / 72).toFixed(4)}in to the page's bottom edge`);
         }
-        const rect = pageObj.rectangles.add({ geometricBounds: bounds });
-        try { rect.label = frameLabel; } catch (e) {}
-        try { rect.strokeWeight = 0; } catch (e) {}
-        // An ad is opaque paper: text must flow around it, not under it.
-        try { applyTextWrap(rect, AD_WRAP_PT); } catch (e) {}
+        const rect = drawAdWell(pageObj, bounds, frameLabel);
+        // Where the grid had it, so Update Ads can tell a move there from one
+        // made by hand (ad-moves.js).
+        stampGrid(rect, pb, bounds);
 
         const content = contentByKey[key] || null;
         if (content && content.fileUrl) {
           const buf = await fetchBinary(content.fileUrl);
           const ext = (String(content.fileUrl).split('?')[0].split('.').pop() || 'pdf').slice(0, 4);
           const tempPath = await writeTemp(`${frameLabel}.${ext}`, buf);
-          // Fit content to frame, set BOTH ways round.
-          //
-          // The frame is the SOLD SIZE — that is the thing the advertiser
-          // paid for and the thing the page was built around — so the
-          // artwork is fitted to the frame, never the frame to the artwork.
-          // FILL_PROPORTIONALLY would crop an ad that is a hair off its
-          // nominal size, and FRAME_TO_CONTENT would resize the sold space.
-          //
-          // The fitting option is set BEFORE the place so it applies as the
-          // graphic lands, and fit() is called after as well, because a frame
-          // that already held content ignores fittingOnEmptyFrame. Failures
-          // are logged rather than swallowed: silently un-fitted artwork is
-          // exactly the bug that is hard to see on a 75-point thumbnail.
-          try {
-            rect.frameFittingOptions.fittingOnEmptyFrame = id.EmptyFrameFittingOptions.CONTENT_TO_FRAME;
-          } catch (e) {
-            console.warn('[wvnews-print] could not preset fitting for', frameLabel, e?.message || e);
-          }
-          placeArt(rect, tempPath);
-          stampArtVersion(rect, content.artVersion);
-          try {
-            rect.fit(id.FitOptions.CONTENT_TO_FRAME);
-          } catch (e) {
-            console.warn('[wvnews-print] fit content-to-frame failed for', frameLabel, e?.message || e);
-          }
+          fillAdWell(id, rect, tempPath, frameLabel, content.artVersion);
         } else {
           drawHoldingBox(id, doc, pageObj, rect, slot);
         }
@@ -6093,6 +6111,21 @@ async function refreshOpenedDoc(doc, { editionId, holds = [], stories = null, he
   const pages = [];
   for (let i = 0; i < doc.pages.length; i++) pages.push(contextFor(doc, doc.pages.item(i)));
   return await updateArt(doc, pages, { editionId, holds, stories, headers });
+}
+
+// ── Update Ads: the grid's moves, on a page already built ────────────
+// Rules in ad-moves.js.
+const { updateAds } = adMoves({
+  step: toning.step, withPoints, itemsOnPage, parseAdFrameLabel, slotIdentity, liveAreaOrigin, adSlotBounds,
+  drawAdWell, fillAdWell, fitAdWell, drawHoldingBox, fetchAssetContent, fetchBinary, writeTemp,
+});
+
+// `plan`: the pages of the edition's plan. The page may be on its own, in a
+// spread, or in an edition opened whole.
+async function updateAdsOnPage({ editionId, folio, plan }) {
+  const found = openPageFor(editionId, folio);
+  if (!found) throw new Error(`${folio} is not open in InDesign.`);
+  return await updateAds({ ...contextFor(found.doc, found.page), folio }, plan, { editionId });
 }
 
 // Page count of the active document (for Full-Color page gating).
@@ -7182,7 +7215,7 @@ module.exports = {
   activeDocument, activePageLabel, activeDocFolio, activePageFileName, pageContext, pageContextOf,
   itemsOnPage, placeMarketplaceBlockAt,
   placeAdSized, placedAdOrderIdsOnActivePage, activeDocPageCount,
-  refreshPlacedAdsOnActivePage, refreshOpenedDoc, slotIdentity,
+  refreshPlacedAdsOnActivePage, refreshOpenedDoc, updateAdsOnPage, slotIdentity,
   openDownloadedPage, reopenPageFile, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
   assembleSpread, splitSpread,
   previewOf: capture.previewOf, previewOfBytes: capture.previewOfBytes,

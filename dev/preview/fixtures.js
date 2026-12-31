@@ -50,7 +50,7 @@
   const now = Date.now();
   for (const f of folios) {
     const v = f === 'A1' ? 5 : f === 'A5' ? 4 : 4;
-    state.pageFiles[f] = { folio: f, currentVersion: v, lock: null, updatedAt: new Date(now).toISOString() };
+    state.pageFiles[f] = { folio: f, currentVersion: v, versions: [{ version: v, savedBy: 'me', note: f === 'A6' ? '' : 'Built by plugin' }], lock: null, updatedAt: new Date(now).toISOString() };
   }
   state.pageFiles.B2.lock = {
     uid: 'dana', email: 'dana@example.com', displayName: 'Dana Whitlock',
@@ -157,6 +157,7 @@
       return { edition: e };
     },
     updateEditionStatus: async (id, status) => { log('updateEditionStatus', [id, status]); state.edition.status = status; return {}; },
+    getEditionPlan: async () => { log('getEditionPlan', []); await NET(); return { plan: { pages: folios.map((folio) => ({ folio })) } }; },
     listEditionPages: async () => { await NET(); return Object.keys(state.pageFiles).map(pageFile); },
     checkoutPage: async ({ folio }) => {
       log('checkoutPage', [folio]); await NET();
@@ -266,6 +267,11 @@
       }
       log('buildEditionPages', [pages.map((p) => p.folio)]);
       return { built: results.length, failed: 0, results };
+    },
+    openPageFor: (ed, f) => (isOpen(fileName(ed, f)) ? { doc: {}, page: {} } : null),
+    updateAdsOnPage: async ({ folio }) => {
+      log('updateAdsOnPage', [folio]);
+      return { folio, moved: 1, added: 0, same: 3, failed: 0, details: ['7965 Acme: moved to its place on the grid'], waiting: [], placed: [] };
     },
     refreshOpenedDoc: async () => ({ checked: 0, replaced: 0, photos: 0, headers: 0, failed: 0, details: [], waiting: [], swapped: [] }),
     refreshPlacedAdsOnActivePage: async () => ({ checked: 2, replaced: 1, unchanged: 1, failed: 0, details: ['order-TESTED-ad-05: replaced', 'order-TESTED-ad-09: still no approved artwork'] }),

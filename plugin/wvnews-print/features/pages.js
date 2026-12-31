@@ -1062,14 +1062,28 @@ function createPages(ctx) {
     }
   }
 
-  function rebuild(folio) {
+  // Rebuild makes a page over and drops what was done on it by hand, so it
+  // asks first unless the page is just as a build left it (Betsy Brigner,
+  // 2026-12-31, lost the editorial on three pages this way). `sure`: asked.
+  function rebuild(folio, { sure = false } = {}) {
     return run(`Rebuilding ${folio}`, async ({ progress }) => {
       requireCurrent();
+      store.set({ rebuildAsk: null });
       const ed = await ctx.editions.refreshCurrent();
       if (!ed) throw fail('Choose an edition first.');
       const page = (ed.pages || []).find((p) => p.folio === folio);
       if (!page) throw fail(`${folio} is not a page of ${ed.id}.`);
       refuseSpreadPages(ed.id, [folio], `rebuild ${folio}`);
+      if (!sure) {
+        // Asked of the website now: someone may have checked it in since.
+        await refreshFiles();
+        const open = isOpenHere(ed.id, folio);
+        const file = store.state.pageFilesLoaded ? (store.state.pageFiles || {})[folio] : null;
+        if (open || recordFor(ed.id, folio) || !asBuilt(file)) {
+          store.set({ rebuildAsk: { folio, open } });
+          return undefined;
+        }
+      }
       closeForBuild(ed.id, [folio]);
       // The whole edition, building only this page: Build still finds the
       // jump page, so a page that jumps keeps its "See SLUG, A11" lines.
@@ -1088,6 +1102,73 @@ function createPages(ctx) {
         kind: warnings.length ? 'warning' : 'success',
         text: `Rebuilt ${folio}${r.version ? ` as v${r.version}` : ''}.${warningsSaid(warnings, false)}`,
         details: details.join('\n'),
+      };
+    });
+  }
+
+  function confirmRebuild() {
+    const ask = store.state.rebuildAsk;
+    store.set({ rebuildAsk: null });
+    return ask ? rebuild(ask.folio, { sure: true }) : undefined;
+  }
+  function cancelRebuild() { store.set({ rebuildAsk: null }); }
+
+  function isOpenHere(editionId, folio) {
+    try { return !!id.openPageFor(editionId, folio); } catch { return false; }
+  }
+
+  // ── Update Ads ────────────────────────────────────────────────────
+  //
+  // The grid's ad moves on a page you hold, with everything else on it left
+  // alone (ad-moves.js). `ref` is a folio, or a spread's or document's key for
+  // all its pages. Changes the open window only: check in to publish.
+  function updateAds(ref) {
+    return run(`Updating the ads on ${String(ref).replace('-', '–')}`, async ({ progress }) => {
+      store.set({ rebuildAsk: null });
+      const ed = currentEdition();
+      const co = recordFor(ed.id, ref);
+      const sp = spreadOf(co) || spreadRecord(ed.id, ref);
+      if (!co && !sp) throw fail(`Open ${ref} first, then click Update Ads.`);
+      const folios = co ? [ref] : sp.folios;
+      if (!folios.every((f) => isOpenHere(ed.id, f))) {
+        throw fail(`${sp ? spreadLabel(sp) : ref} is checked out but its window is closed. Reopen it, then click Update Ads.`);
+      }
+      progress('reading the latest grid');
+      const res = await api.getEditionPlan(ed.id);
+      const plan = (res && res.plan && res.plan.pages) || [];
+
+      const all = { moved: 0, added: 0, failed: 0, waiting: [], details: [] };
+      for (const folio of folios) {
+        if (folios.length > 1) progress(folio);
+        const at = folios.length > 1 ? `${folio}: ` : '';
+        let r;
+        try { r = await id.updateAdsOnPage({ editionId: ed.id, folio, plan }); }
+        catch (err) {
+          if (folios.length < 2) throw err;
+          all.failed++;
+          all.waiting.push(`${at}${err.message}`);
+          continue;
+        }
+        for (const k of ['moved', 'added', 'failed']) all[k] += r[k];
+        all.waiting.push(...r.waiting.map((w) => at + w));
+        all.details.push(...r.details.map((d) => at + d));
+        // As when a page opens (freshen): the System is told at check-in.
+        const held = recordFor(ed.id, folio);
+        if (held && r.placed.length) {
+          keep({ ...held, artBytes: await sizeOnDisk((sp || held).fileName), art: [...(held.art || []), ...r.placed.map((a) => ({
+            assetId: a.assetId, pieceKey: a.pieceKey, frameLabel: a.frameLabel, siteId: ed.siteId, editionDate: ed.editionDate,
+          }))] });
+        }
+      }
+      const did = [[all.moved, 'moved'], [all.added, 'added']].filter(([n]) => n).map(([n, what]) => `${fmt.plural(n, 'ad')} ${what}`);
+      const name = sp && !co ? spreadLabel(sp) : ref;
+      const look = all.waiting.length ? ` ${fmt.plural(all.waiting.length, 'thing')} to check: see Details.` : '';
+      return {
+        kind: all.waiting.length || all.failed ? 'warning' : did.length ? 'success' : 'info',
+        text: did.length
+          ? `${name}: ${listOf(did)}. Nothing else was moved, but text beside the ads may have rewrapped. Check in to save it.${look}`
+          : `${name}: no ads needed to move.${look}`,
+        details: [...all.waiting.map((w) => `! ${w}`), ...all.details].join('\n'),
       };
     });
   }
@@ -1447,10 +1528,19 @@ function createPages(ctx) {
   return {
     held, heldFor, recordFor, spreadsFor, refreshFiles, refreshOpenDocs,
     open, show, reopen, ensureFront, checkin, checkinAll, openSpread, openEdition, checkinSpread,
-    rebuild, requestBuild, cancelBuild, build, refreshPlacedAds,
+    rebuild, confirmRebuild, cancelRebuild, updateAds, requestBuild, cancelBuild, build, refreshPlacedAds,
     pickSnippet, cancelSnippet, changeSnippet,
     setAutoCheckin, setSpreadsBeta, resume, stopTimers, sweep, heartbeat, safetyCopies,
   };
+}
+
+// Whether the website's current version of a page is just as a build, or the
+// template, left it. One that cannot be told counts as worked on.
+function asBuilt(file) {
+  if (!file) return false;
+  if (!(Number(file.currentVersion) > 0)) return true;
+  const v = (file.versions || []).find((x) => x && x.version === file.currentVersion);
+  return !!v && (v.savedBy === 'system' || v.note === 'Built by plugin');
 }
 
 // The pages as the plan saves them, with `folio` given `snippetId`. Every

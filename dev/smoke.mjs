@@ -252,6 +252,22 @@ await scenario('rebuild one page re-reads the plan and reports the result', asyn
   return c;
 });
 
+await scenario('rebuilding a page with work on it asks, and Update Ads moves only the ads', async () => {
+  const c = await open({ persist: EDITION, fresh: true });
+  await click(c.page, 'rebuildPage', 'A6');
+  expect(/Rebuild A6 and lose the work on it\?/.test(await text(c.page)), 'no question before the page was rebuilt');
+  await click(c.page, 'cancelRebuild');
+  await click(c.page, 'openPage', 'A6');
+  await click(c.page, 'rebuildPage', 'A6');
+  await shot(c.page, 'pages-confirm-rebuild-one');
+  await click(c.page, 'updateAds', 'A6');
+  expect(/A6: 1 ad moved/.test(await statusText(c.page)), `update ads: ${await statusText(c.page)}`);
+  expect(!/lose the work on it/.test(await text(c.page)), 'the question is still up');
+  expect(!(await calls(c.page, 'buildEditionPages')).length, 'the page was rebuilt');
+  await shot(c.page, 'pages-update-ads');
+  return c;
+});
+
 await scenario('rebuilding a built edition asks first', async () => {
   const c = await open({ persist: EDITION });
   await click(c.page, 'buildPages');
