@@ -85,6 +85,11 @@ function fakeStory(text, capacity) {
 // The room a jump line's box takes from its story, in characters.
 const TAG_TAKES = 60;
 
+const labels = () => {
+  const kept = {};
+  return { insertLabel(k, v) { kept[k] = v; }, extractLabel: (k) => kept[k] || '' };
+};
+
 function fakeFrame(story, capacity, pageName) {
   const page = {
     name: pageName,
@@ -93,9 +98,10 @@ function fakeFrame(story, capacity, pageName) {
       add({ geometricBounds, label }) {
         const text = fakeStory('', 1000);
         const tag = {
-          label, geometricBounds, parentStory: text, textFramePreferences: {}, textWrapPreferences: {},
+          label, geometricBounds, parentStory: text, textFramePreferences: {}, textWrapPreferences: {}, ...labels(),
           remove() { page.tags.splice(page.tags.indexOf(tag), 1); story.capacity += TAG_TAKES; },
         };
+        text.textContainers = [tag];
         story.capacity -= TAG_TAKES;
         page.tags.push(tag);
         return tag;
@@ -103,7 +109,8 @@ function fakeFrame(story, capacity, pageName) {
     },
   };
   const shown = () => Math.min(story.capacity, story.contents.length);
-  return {
+  const frame = {
+    ...labels(),
     parentStory: story,
     parentPage: page,
     geometricBounds: [100, 0, 400, 246],
@@ -117,6 +124,9 @@ function fakeFrame(story, capacity, pageName) {
     },
     toString() { return '[object TextFrame]'; },
   };
+  // Not a spread: that would read the getters once.
+  story.textContainers = [frame];
+  return frame;
 }
 
 // A page's own file, labelled with its folio as the panel labels every page
@@ -322,6 +332,103 @@ test('Drop Jump on a full page says so and draws nothing', async () => {
   fake.app = fakeApp([doc], doc, []);
   await assert.rejects(id.completeJumpToFrame({ slug: 'X', overflowText: 'x' }, {}), /no open space on A10/);
   assert.equal(made.length, 0);
+});
+
+// ── One copy of the text, always (Michael, 2026-12-30) ────────────────
+
+async function dropped() {
+  const cap = await capture(PARAS.slice(0, 5).join('\r').length + 1);
+  const dest = fakeStory('', 1e6);
+  const frame = fakeFrame(dest, 1e6, '10');
+  const a10 = fakeDoc('wv_EXT_121826_A10.indd', 'A10', [dest]);
+  fake.app = fakeApp([cap.doc, a10], a10, [frame]);
+  await id.completeJumpToFrame({ ...cap.c }, {});
+  return { ...cap, dest, frame, a10 };
+}
+
+test('Cancel puts a captured jump back, word for word, and takes its line off', async () => {
+  const { c, story, page } = await capture(PARAS.slice(0, 5).join('\r').length + 1);
+  await id.putJumpBack(c);
+  assert.equal(story.contents, TEXT);
+  assert.equal(page.tags.length, 0);
+});
+
+test('Cancel with the first page closed changes nothing and says which page to open', async () => {
+  const { c } = await capture(PARAS.slice(0, 5).join('\r').length + 1);
+  const other = fakeDoc('wv_EXT_121826_B1.indd', 'B1', []);
+  fake.app = fakeApp([other], other, []);
+  await assert.rejects(id.putJumpBack(c), /Open the page the story starts on \(A3\)/);
+});
+
+test('Cancel lets go of the text when its page was reopened without the jump', async () => {
+  const { c } = await capture(PARAS.slice(0, 5).join('\r').length + 1);
+  const whole = fakeStory(TEXT, 100);
+  fakeFrame(whole, 100, '3');
+  const a3 = fakeDoc('wv_EXT_121826_A3.indd', 'A3', [whole]);
+  fake.app = fakeApp([a3], a3, []);
+  assert.equal((await id.putJumpBack(c)).letGo, true);
+  assert.equal(whole.contents, TEXT);
+});
+
+test('Put Jump Back moves the text off the jump page, with either end selected', async () => {
+  for (const end of ['source', 'dest']) {
+    const { story, page, dest, frame, doc, a10 } = await dropped();
+    fake.app = fakeApp([doc, a10], a10, [end === 'dest' ? frame : story.textContainers[0]]);
+    await id.putJumpBack();
+    assert.equal(story.contents, TEXT);
+    assert.equal(dest.contents, '');
+    assert.equal(page.tags.length, 0);
+  }
+});
+
+test('Put Jump Back keeps an edit made on the jump page', async () => {
+  const { story, dest, frame, doc, a10 } = await dropped();
+  dest.contents = dest.contents.replace('Paragraph 30', 'Item 30');
+  fake.app = fakeApp([doc, a10], a10, [frame]);
+  await id.putJumpBack();
+  assert.equal(story.contents, TEXT.replace('Paragraph 30', 'Item 30'));
+});
+
+test('Put Jump Back with one end closed, or its header gone, changes nothing', async () => {
+  const { story, dest, frame, doc, a10 } = await dropped();
+  const [was, there] = [story.contents, dest.contents];
+  fake.app = fakeApp([a10], a10, [frame]);
+  await assert.rejects(id.putJumpBack(), /Open the page the story starts on/);
+  fake.app = fakeApp([doc], doc, [story.textContainers[0]]);
+  await assert.rejects(id.putJumpBack(), /Open the page the story jumps to/);
+  dest.contents = 'No header here';
+  fake.app = fakeApp([doc, a10], a10, [frame]);
+  await assert.rejects(id.putJumpBack(), /Continued from/);
+  assert.equal(story.contents, was);
+  assert.ok(there.length > 0 && dest.contents === 'No header here');
+});
+
+test('Drop Jump will not run twice, over other text, or without the first page open', async () => {
+  const { c, dest, doc, a10 } = await dropped();
+  const empty = fakeStory('', 1e6);
+  const spare = fakeFrame(empty, 1e6, '10');
+  fake.app = fakeApp([doc, a10], a10, [spare]);
+  await assert.rejects(id.completeJumpToFrame({ ...c }, {}), /already on a page/);
+  assert.equal(empty.contents, '');
+
+  const cap = await capture(PARAS.slice(0, 5).join('\r').length + 1);
+  const taken = fakeStory('Another story.', 1e6);
+  fake.app = fakeApp([cap.doc, a10], a10, [fakeFrame(taken, 1e6, '10')]);
+  await assert.rejects(id.completeJumpToFrame({ ...cap.c }, {}), /already has text/);
+  assert.equal(taken.contents, 'Another story.');
+
+  dest.contents = '';
+  fake.app = fakeApp([a10], a10, [spare]);
+  await assert.rejects(id.completeJumpToFrame({ ...cap.c }, {}), /Open A3 first/);
+});
+
+test('the cut stays by the foot of the column: a sentence there, or between words', () => {
+  const text = 'One ends here. Then a very long sentence that runs on and on well past the foot of the box.';
+  const visible = 70;
+  assert.equal(text.slice(0, id.sentenceCut(text, visible, 0)), 'One ends here.');
+  const cut = text.slice(0, id.sentenceCut(text, visible, 40));
+  assert.ok(cut.length > 60 && text.startsWith(`${cut} `), 'whole words, near the foot');
+  assert.equal(text.slice(0, id.sentenceCut(text, visible, 5)), 'One ends here.');
 });
 
 // ── Build's automatic jump ────────────────────────────────────────────

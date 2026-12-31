@@ -174,9 +174,26 @@ No Script Labels are needed.
 
 **On the source page:** select the overflowing story, type the jump word (e.g. `CANVASS`) and click **Capture**. The plugin cuts the story at a sentence and puts "See CANVASS, [DESTPAGE]" (`JTL Jump Turnline`) in a small box of its own at the foot of the story. Move that box freely; the story's text keeps above it.
 
-**On the destination page:** with nothing selected, click **Drop Jump**. The plugin draws a box in the page's largest open space, as deep as the text needs, and fills it with the jump word (`JC1 Continued Keyword`), "(Continued from Page A1)" (`JC2 Continued`) and the rest of the story. To use a box of your own, select it first. The source page's line gets the real folio, if that page is still open.
+**On the destination page:** with nothing selected, click **Drop Jump**. The plugin draws a box in the page's largest open space, as deep as the text needs, and fills it with the jump word (`JC1 Continued Keyword`), "(Continued from Page A1)" (`JC2 Continued`) and the rest of the story. To use a box of your own, select it first. The source page has to be open too: its line gets the real folio.
 
 The editor — not the plugin — picks the jump caption; the input starts empty and the button stays disabled until something's typed.
+
+The text is only ever in one place: on its first page, held by the panel between **Capture** and **Drop Jump**, or on the jump page. The held text is saved on disk, so quitting InDesign does not lose it. **Drop Jump** will not run twice, will not write over a box that has text, and needs the first page open. **Cancel** puts held text back at the end of the story. **Put Jump Back** (both pages open, either part selected) moves a dropped jump back, edits included, so it can be captured again at another point. Jumps made before this was added carry no marks and cannot be put back.
+
+## Moving a story to another page
+
+Open the story in the Budget tab, pick a page under **Page** and click **Move**. It saves to the website's print budget (`PATCH /api/print/budget/{site}/{date}/stories/{id}`), and the Print Budget sheet shows who moved it, from where and when. It changes the plan, not the page: boxes already placed on the old page are deleted by hand, and the panel says so. If someone else moved the story since the list was loaded, the move is refused.
+
+## Mugshots
+
+An editor marks a photo **Mugshot** in the story's Photos list on the website. It goes in the text at .9097 × 1.2153 in, with the caption under it in `IMN Image Mugshot Name`. One that does not fit is left off and named in the message.
+
+## Toning photos
+
+**Tone Photos**, at the top of the Budget tab, lists the photos on the open pages (`photo-toning.js`).
+
+- **By hand:** **Export** copies the ticked originals to `To Tone` in a folder you choose once. Tone them and save them in `Finished`, as TIFF, PSD, JPEG or PNG. Keep the end of the file name (`tone-k3f9a2`): it says which box the photo belongs to. **Import Finished** puts each one in its box at the same size and crop and embeds it, so it travels with the page.
+- **Automatically (beta):** the website tones the photo (`POST /api/print/tone`, `src/lib/photo-tone.js` there) to gray or CMYK, by the page's press color or your choice. Its ink limit (240%) and tone settings are common newsprint values, not yet our press's own.
 
 ## Roadmap (not built yet)
 

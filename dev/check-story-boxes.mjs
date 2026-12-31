@@ -2,6 +2,7 @@
 // Run dev/check-story-boxes.idjs in InDesign (macOS) and print its result.
 //
 //   node dev/check-story-boxes.mjs --template <.indt> --photo <.jpg> [--wait 30] [--match paginate]
+//     [--gray <toned.jpg> --cmyk <toned.jpg>]
 //
 // --match runs only the cases with that word in their name.
 //
@@ -22,7 +23,8 @@ if (!opt.template || !opt.photo || !existsSync(resolve(opt.template)) || !exists
 }
 const outDir = resolve(here, '../dist/check');
 mkdirSync(outDir, { recursive: true });
-const args = { template: resolve(opt.template), photo: resolve(opt.photo), outDir, match: opt.match || '' };
+const args = { template: resolve(opt.template), photo: resolve(opt.photo), outDir, match: opt.match || '',
+  gray: opt.gray ? resolve(opt.gray) : '', cmyk: opt.cmyk ? resolve(opt.cmyk) : '' };
 
 const resultFile = join(outDir, 'result.json');
 rmSync(resultFile, { force: true });
@@ -76,7 +78,7 @@ for (var i = app.documents.length - 1; i >= 0; i--) {
   try {
     var items = d.pages[0].allPageItems;
     for (var k = 0; k < items.length; k++) {
-      if (/^photo(Frame|-\\d+)$/.test(items[k].label) && items[k] instanceof Rectangle) {
+      if (/^photo(Frame|-\\d+)$/.test(items[k].label) && items[k] instanceof Rectangle && !items[k].graphics.length) {
         items[k].place(File(${JSON.stringify(args.photo)})); items[k].fit(FitOptions.FILL_PROPORTIONALLY);
       }
     }

@@ -64,6 +64,12 @@ function clock(ms) {
   return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
 }
 
+// "Dec 30, 5:31 PM", from an ISO time.
+function shortWhen(iso) {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '' : `${MONTHS_ABBR[d.getMonth()]} ${d.getDate()}, ${clock(d.getTime())}`;
+}
+
 function wordCount(text) {
   return String(text || '').split(/\s+/).filter(Boolean).length;
 }
@@ -77,5 +83,5 @@ function pageFileName(editionId, folio) {
 module.exports = {
   MONTHS_LONG, MONTHS_ABBR, WEEKDAYS_ABBR, DOW_LETTERS,
   plural, minutesLeft, compareFolio, normalizeFolio,
-  todayISO, parseISO, isoFrom, fmtDate, fmtDateShort, clock, wordCount, pageFileName,
+  todayISO, parseISO, isoFrom, fmtDate, fmtDateShort, clock, shortWhen, wordCount, pageFileName,
 };

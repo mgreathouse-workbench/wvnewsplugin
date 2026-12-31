@@ -99,7 +99,7 @@ function createBudget(ctx) {
 
   // ── Navigation ────────────────────────────────────────────────────
 
-  function selectStory(storyId) { store.set({ storyId }); }
+  function selectStory(storyId) { store.set({ storyId, moveTo: null }); }
   function back() { store.set({ storyId: null }); }
 
   function pagesWithStories() {
@@ -110,6 +110,45 @@ function createBudget(ctx) {
       if (f) (byPage[f] = byPage[f] || []).push(a);
     }
     return byPage;
+  }
+
+  // ── Moving a story to another page ────────────────────────────────
+  //
+  // Saved on the website's print budget with who moved it (Sarah Gaynor,
+  // Michael Greathouse 2026-12-30). It changes where the story is budgeted;
+  // boxes already on a page are the designer's to delete.
+
+  const isStory = (a) => !!a && (!a.assetType || /^(story|column|photo|headshot|logo)$/.test(a.assetType)) && !String(a.id).includes(':');
+
+  function setMoveTo(page) { store.set({ moveTo: page }); }
+
+  function move() {
+    return run('Moving the story', async () => {
+      const ed = edition();
+      const a = story();
+      const to = fmt.normalizeFolio(store.state.moveTo);
+      const from = fmt.normalizeFolio(a.pageAssignment);
+      if (!to || to === from) throw fail('Choose the page to move it to first.');
+      const onPage = isPlaced(a) ? (a.placement.pageAssignment || from) : '';
+      let r;
+      try {
+        r = await api.moveStory(ed.siteId, ed.editionDate, a.id, { page: to, from: a.pageAssignment || '' });
+      } catch (e) {
+        // Someone else moved it first: show where it is now.
+        if (e && e.statusCode === 409) { try { await fetchInto(); } catch { /* the message still says it */ } }
+        throw e;
+      }
+      const budget = store.state.budget;
+      store.set({
+        moveTo: null,
+        budget: { ...budget, assets: budget.assets.map((x) => (x.id === a.id ? { ...x, pageAssignment: r.pageAssignment, pageMove: r.pageMove } : x)) },
+      });
+      const text = `Moved to ${to}. The print budget shows it.`;
+      if (onPage && fmt.normalizeFolio(onPage) !== to) {
+        return { kind: 'warning', text: `${text} Its boxes are still on ${fmt.normalizeFolio(onPage)}: delete them there so it does not print twice.` };
+      }
+      return text;
+    });
   }
 
   // ── Auto-paginate ─────────────────────────────────────────────────
@@ -273,6 +312,14 @@ function createBudget(ctx) {
     store.state.jumpSlug = String(value || '').toUpperCase();  // typing does not need a repaint
   }
 
+  // The held text is the only copy of that part of the story until it is
+  // dropped, so it is kept on disk too: quitting InDesign must not lose it.
+  function holdJump(pending) {
+    persist.pendingJump = pending;
+    if (ctx.prefs) ctx.prefs.write({ pendingJump: pending });
+    store.set({ pendingJump: pending });
+  }
+
   function captureJump() {
     const slug = String(store.state.jumpSlug || '').trim().toUpperCase();
     if (!slug) {
@@ -282,13 +329,13 @@ function createBudget(ctx) {
     return run('Capturing the jump', async () => {
       const a = story();
       const c = await id.captureSourceForJump(slug, store.state.budget.styleMap);
-      persist.pendingJump = {
+      holdJump({
         slug: c.slug, sourceDocName: c.sourceDocName, sourcePage: c.sourcePage,
         sourceFolio: c.sourceFolio || c.sourcePage, sourceFile: c.sourceFile || c.sourceDocName,
         overflowText: c.overflowText, overflowChars: c.overflowChars,
+        joiner: c.joiner, jumpKey: c.jumpKey,
         assetId: a.id, headline: a.headline, capturedAt: Date.now(),
-      };
-      store.set({ pendingJump: persist.pendingJump });
+      });
       const from = c.sourceFolio || c.sourcePage;
       // turnlineFits is false only when the jump line went on but is still
       // overset after giving up every sentence it could (a very short frame).
@@ -309,16 +356,18 @@ function createBudget(ctx) {
     if (!pending) return undefined;
     return run('Dropping the jump', async () => {
       const r = await id.completeJumpToFrame(pending, store.state.budget && store.state.budget.styleMap);
+      // It is on the page now. Let go of it before anything else can fail, or a
+      // second click would print it twice.
+      holdJump(null);
       const ed = edition();
-      await api.recordPlacement({
+      const recorded = await api.recordPlacement({
         assetId: pending.assetId, siteId: ed.siteId, editionDate: ed.editionDate,
         pageAssignment: pending.sourceFolio || pending.sourcePage,
         documentName: pending.sourceFile || pending.sourceDocName,
         frameLabel: `jump:${pending.slug} → ${r.destFile || r.destDocName}/${r.destFolio || r.destPage}`, status: 'placed',
-      });
-      persist.pendingJump = null;
-      store.set({ pendingJump: null });
+      }).then(() => true, () => false);
       const notes = [];
+      if (!recorded) notes.push('The website could not be told about the jump. The pages are right.');
       if (r.hiddenChars > 0) notes.push(`${Number(r.hiddenChars).toLocaleString()} characters do not fit in the box. Make it bigger, or cut the story.`);
       if (!r.patchedInDoc) notes.push('The source turnline still reads [DESTPAGE] — its document was not open.');
       return {
@@ -330,15 +379,28 @@ function createBudget(ctx) {
   }
 
   function cancelJump() {
-    persist.pendingJump = null;
-    store.set({ pendingJump: null, message: { kind: 'info', text: 'Jump cancelled.' } });
+    const pending = persist.pendingJump;
+    if (!pending) return undefined;
+    return run('Putting the text back', async () => {
+      const r = await id.putJumpBack(pending);
+      holdJump(null);
+      if (r.letGo) return `Jump cancelled. ${pending.sourceFolio || pending.sourcePage} no longer had it, so nothing on the page was changed.`;
+      return `Jump cancelled. The text is back in “${pending.headline}” on ${pending.sourceFolio || pending.sourcePage}.`;
+    });
+  }
+
+  function undoJump() {
+    return run('Putting the jump back', async () => {
+      const r = await id.putJumpBack();
+      return `Put ${r.chars.toLocaleString()} characters back in the story and took them off the jump page. Capture it again when the box is the size you want.`;
+    });
   }
 
   return {
     SITE_TO_PUB_PROFILE, load, verifyPlacements, isPlaced, startVerifier,
-    selectStory, back, pagesWithStories, paginate,
+    selectStory, back, pagesWithStories, isStory, setMoveTo, move, paginate,
     placeTemplate, placePackage, setBlock, placeBlock, flowAll, flowField, placePhoto,
-    setJumpSlug, captureJump, completeJump, cancelJump,
+    setJumpSlug, captureJump, completeJump, cancelJump, undoJump,
   };
 }
 

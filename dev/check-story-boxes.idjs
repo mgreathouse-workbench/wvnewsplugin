@@ -120,6 +120,7 @@ async function main(args) {
     ['draw 4 col, photo', 501, { photo }],
     ['draw 2 col, three-line headline', 246, { headline: 'Commissioners postpone vote on the bridge until January meeting' }],
     ['draw 6 col, no title', 756, { byline: 'By Jamie Reed', deck: '' }],
+    ['draw 6 col, photo and mugs', 756, { photo, mugs: [{ url: photo.url, presentation: 'mugshot', caption: 'Reed' }, { url: photo.url, presentation: 'mugshot', caption: 'Alexandria Cole' }] }],
   ]) {
     await step(name, async () => {
       const d = fresh('A3');
@@ -139,6 +140,20 @@ async function main(args) {
         const cap = byLabel(page, 'captionFrame'), pic = byLabel(page, 'photoFrame');
         report.saw[name].cap = { ...seen(cap), text: cap.parentStory.contents, styles: styles(cap, 2) }; report.saw[name].pic = seen(pic);
         wrapIs(pic, [0, 0, 3, 0], 'photo'); wrapIs(cap, [0, 0, 12, 0], 'cutline');
+        // In front of the text, and half the box wide.
+        const order = list(page.pageItems).map((i) => i.label);
+        if (order.indexOf('bodyFrame') < order.indexOf('photoFrame')) fail(`${name}: the text is in front of the photo: ${order}`);
+        const share = (pic.geometricBounds[3] - pic.geometricBounds[1]) / w;
+        if (share < 0.4 || share > 0.52) fail(`${name}: the photo is ${r1(share * 100)}% of the box wide`);
+        (over.mugs || []).forEach((m, i) => {
+          const mug = byLabel(page, `mugFrame${i + 1}`), who = byLabel(page, `mugNameFrame${i + 1}`);
+          if (!mug || !who) { fail(`${name}: mug ${i + 1} is missing`); return; }
+          report.saw[name][`mug${i + 1}`] = [seen(mug), seen(who), styles(who, 1)];
+          wrapIs(mug, [3, 9, 2, 9], 'mug'); wrapIs(who, [0, 9, 9, 9], 'mug name');
+          if (who.overflows) fail(`${name}: the name under mug ${i + 1} is cut off`);
+          if (styles(who, 1)[0] !== 'IMN Image Mugshot Name') fail(`${name}: mug name style ${styles(who, 1)}`);
+          if (mug.geometricBounds[3] > pic.geometricBounds[1]) fail(`${name}: mug ${i + 1} is on the photo`);
+        });
         if (byLabel(page, 'creditFrame')) fail('the credit has its own box');
         if (cap.overflows) fail('cutline overset');
         if (!/^Staff photo by Riley Cole\r/.test(cap.parentStory.contents)) fail('the credit is not at the top of the cutline');
@@ -238,6 +253,13 @@ async function main(args) {
     report.saw[name] = { tag: tag && seen(tag), text: tag && tag.parentStory.contents, style: tag && styles(tag, 1), fits: c.turnlineFits, chars: c.overflowChars, lastLine: r1(f.lines.lastItem().baseline) };
     if (!tag) { fail(`${name}: no jump line`); return { src, c, f, text }; }
     if (f.overflows) fail(`${name}: the story is overset`);
+    // The story runs down to its jump line, with no hole above it.
+    if (tag) {
+      const inCol = list(f.lines).filter((n) => n.horizontalOffset >= tag.geometricBounds[1] - 1);
+      const gap = tag.geometricBounds[0] - inCol[inCol.length - 1].baseline;
+      report.saw[name].gap = r1(gap);
+      if (gap > 40) fail(`${name}: ${r1(gap)} pt open above the jump line`);
+    }
     clearOfRule(tag, f, name);
     if (tag.overflows || !tag.lines.length) fail(`${name}: the jump line does not show`);
     if (cover && tag.geometricBounds[2] > 330) fail(`${name}: the jump line is on the ad, foot ${tag.geometricBounds[2]}`);
@@ -277,6 +299,50 @@ async function main(args) {
     if (!near(tag.geometricBounds[0], was[0] - 5)) fail('the jump line does not move by itself');
     await done(dst, 'jump-dest'); close(dst);
   });
+
+  await step('jump: put back', async () => {
+    const src = keptDoc('jump-source'), dst = keptDoc('jump-dest');
+    const { text } = dataOf(src);
+    const sp = src.pages.item(0), dp = dst.pages.item(0);
+    app.select(byLabel(dp, 'jumpFrame'));
+    const r = await id.putJumpBack();
+    report.saw.putBack = r;
+    if (byLabel(sp, 'story').parentStory.contents !== text) fail('put back: the story is not whole');
+    if (byLabel(dp, 'jumpFrame')) fail('put back: the continuation is still on A10');
+    if (byLabel(sp, 'turnlineFrame')) fail('put back: the jump line is still on A3');
+  });
+
+  // ── Toned photos back in ──
+  for (const [kind, file] of [['gray', args.gray], ['cmyk', args.cmyk]]) {
+    if (!file) continue;
+    await step(`toned ${kind} photo`, async () => {
+      const d = fresh('A3');
+      const page = d.pages.item(0);
+      const box = page.rectangles.add({ geometricBounds: [100, 36, 300, 286], label: 'photoFrame' });
+      box.place(args.photo);
+      box.fit(ID.FitOptions.FILL_PROPORTIONALLY);
+      // Zoomed and moved by the designer.
+      const g = box.graphics.item(0);
+      const [t, l, b, r] = Array.from(g.geometricBounds);
+      const crop = [t - 40, l - 60, t - 40 + (b - t) * 1.4, l - 60 + (r - l) * 1.4];
+      g.geometricBounds = crop;
+      const mine = id.listPhotos().filter((p) => p.docName === d.name);
+      const found = mine.find((p) => p.frameId === box.id);
+      report.saw[`toned ${kind}`] = { photos: mine, crop: crop.map(r1) };
+      if (!found || !found.isStory || !found.path) { fail(`toned ${kind}: the photo is not listed with its file`); return; }
+      const [res] = id.placeToned([{ photo: found, path: file, done: 'x' }]);
+      const now = box.graphics.item(0);
+      const after = Array.from(now.geometricBounds);
+      Object.assign(report.saw[`toned ${kind}`], { res: { ...res, photo: undefined }, after: after.map(r1), box: seen(box).box, space: res.space });
+      if (res.error) { fail(`toned ${kind}: ${res.error}`); return; }
+      if (!after.every((n, i) => near(n, crop[i], 0.6))) fail(`toned ${kind}: the crop moved, ${after.map(r1)} from ${crop.map(r1)}`);
+      if (JSON.stringify(seen(box).box) !== JSON.stringify([100, 36, 300, 286])) fail(`toned ${kind}: the box changed size`);
+      if (d.links.length && list(d.links).some((k) => String(k.filePath) === file && !/EMBED/i.test(String(k.status)))) fail(`toned ${kind}: not embedded`);
+      if (!(kind === 'gray' ? /gr[ae]y/i : /cmyk/i).test(res.space)) fail(`toned ${kind}: InDesign reads it as ${res.space}`);
+      if (id.listPhotos().find((p) => p.frameId === box.id && p.docName === d.name).done !== 'x') fail(`toned ${kind}: not marked as toned`);
+      await done(d, `toned-${kind}`); close(d);
+    });
+  }
 
   // ── One box per story ──
   await step('snippet: story 1', async () => {

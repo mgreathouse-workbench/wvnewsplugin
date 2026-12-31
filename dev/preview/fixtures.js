@@ -86,6 +86,11 @@
     });
   }
 
+  const PHOTOS = [
+    { id: 'A1#11', folio: 'A1', label: 'photoFrame', storyId: 'TESTED-story-01', url: 'https://x.test/1.jpg', linkName: 'TESTED-story-01-photo.jpg', key: '', done: '', isStory: true },
+    { id: 'A1#12', folio: 'A1', label: 'mugFrame1', storyId: 'TESTED-story-15', url: 'https://x.test/2.jpg', linkName: 'TESTED-story-15-mug1.jpg', key: '', done: '', isStory: true },
+    { id: 'A2#7', folio: 'A2', label: '', storyId: '', url: '', linkName: 'weather-logo.png', key: '', done: '', isStory: false },
+  ];
   const ADS = [
     ['TESTED-ad-05', 'Cava Appliance', '6col x 4in', 10.5, 4, true, 'rop'],
     ['TESTED-ad-01', 'Mountain State Motors', '1col x 3in', 1.6458, 3, true, 'rop'],
@@ -178,6 +183,13 @@
       pf.currentVersion += 1; pf.lock = null;
       return { page: pageFile(folio) };
     },
+    moveStory: async (siteId, date, storyId, { page, from }) => {
+      log('moveStory', [storyId, page, from]); await NET();
+      if (page === 'A9') { const e = new Error('Someone already moved this story to B2. Refresh the list.'); e.statusCode = 409; throw e; }
+      return { ok: true, pageAssignment: page, pageMove: { from, to: page, by: 'Sam Ortiz', via: 'indesign', at: new Date(now).toISOString() } };
+    },
+    fetchBinary: async () => new ArrayBuffer(8),
+    tonePhoto: async (p) => { log('tonePhoto', [p]); await NET(); return { url: 'https://storage.googleapis.com/x/toned.jpg' }; },
     fetchBudget: async () => { log('fetchBudget', []); await NET(); return {
       assets: clone(stories),
       templates: [{ id: 't1', label: 'Two-column with photo', kind: 'story' }, { id: 't2', label: 'Brief', kind: 'brief' }],
@@ -274,6 +286,17 @@
     flowIntoSelectedFrame: async () => ({ page: 'A1', documentName: state.front, framesBound: ['body'] }),
     placePhotoInSelection: async () => ({ page: 'A1', documentName: state.front }),
     captureSourceForJump: async (slug) => ({ slug, sourceDocName: state.front, sourcePage: 'A1', overflowText: '…', overflowChars: 1420, turnlinePlaced: true }),
+    putJumpBack: async (pending) => { log('putJumpBack', [!!pending]); return { chars: 1420 }; },
+    // toning
+    listPhotos: () => clone(PHOTOS),
+    chooseToningFolder: async () => { log('chooseToningFolder', []); return { token: 'tok', name: '/Users/sam/Toning' }; },
+    exportForToning: async (photos, o) => {
+      log('exportForToning', [photos.map((p) => [p.id, o.titleOf(p), o.colorOf(p)]), o.token]);
+      for (const p of photos) PHOTOS.find((x) => x.id === p.id).key = 'k3f9a2';
+      return { sent: photos.map((photo) => ({ photo, name: `${photo.folio}_tone-k3f9a2.jpg` })), failed: [], folder: '/Users/sam/Toning/To Tone' };
+    },
+    importToned: async () => ({ placed: PHOTOS.filter((p) => p.key).map((photo) => { photo.done = 'x'; return { photo, reshaped: false, space: 'CMYK' }; }), already: [], notOpen: [], changed: [], folder: '/Users/sam/Toning/Finished' }),
+    placeTonedFrom: async (photo, _b, mode) => { log('placeTonedFrom', [photo.id, mode]); return { photo, reshaped: false, space: 'Gray' }; },
     completeJumpToFrame: async () => ({ destDocName: state.front, destPage: 'A9', patchedInDoc: true }),
     // marketplace
     placeMarketplaceBlock: async (kind, items, styleMap, headers) => {

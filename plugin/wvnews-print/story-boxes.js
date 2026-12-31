@@ -12,6 +12,8 @@ const STORY_WRAP = {
   deck:     [0, 0, 0, 0],
   photo:    [0, 0, 3, 0],
   caption:  [0, 0, 12, 0],   // the cutline and credit box
+  mug:      [3, 9, 2, 9],
+  mugName:  [0, 9, 9, 9],
   turnline: [4, 0, 0, 0],    // "See COUNCIL, A4": ours, Blox had it in the text
 };
 
@@ -29,6 +31,27 @@ function photoHeight(photo, width, height) {
   const w = Number(photo && photo.width) || 0;
   const h = Number(photo && photo.height) || 0;
   return Math.min(width * (w > 0 && h > 0 ? h / w : 0.66), height * 0.5);
+}
+
+// A mugshot's box: 0.9097 x 1.2153 in (Sarah Gaynor, 2026-12-30), the size of
+// the old Blox block's.
+const MUG_PT = { width: 65.5, height: 87.5 };
+
+// The presentation an editor gave a photo on the website, as Blox had it.
+const isMug = (photo) => !!photo && String(photo.presentation || '').toLowerCase() === 'mugshot';
+
+// A story's photos as they go on the page: the one that runs large, and the
+// mugs. A lead photo marked as a mugshot is a mug, not a large photo.
+function photosFor(story) {
+  const lead = (story && (story.photo || story.image)) || null;
+  const mugs = ((story && story.mugs) || []).filter((m) => m && m.url);
+  if (!isMug(lead) || !lead.url) return { photo: lead, mugs };
+  return { photo: null, mugs: [lead, ...mugs.filter((m) => m.url !== lead.url)] };
+}
+
+// Half a box's columns for the photo, or null when it has only one.
+function halfWidthPhoto(columns) {
+  return columns >= 2 ? { columns: Math.floor(columns / 2), of: columns } : null;
 }
 
 // The columns inside a page's margins: [[left, right], …].
@@ -72,4 +95,5 @@ function largestOpenBox({ top, bottom, columns, obstacles, pad = 12, minHeight =
   return best;
 }
 
-module.exports = { STORY_WRAP, columnsForWidth, photoHeight, pageColumns, largestOpenBox };
+module.exports = {
+  MUG_PT, isMug, photosFor, halfWidthPhoto, STORY_WRAP, columnsForWidth, photoHeight, pageColumns, largestOpenBox };

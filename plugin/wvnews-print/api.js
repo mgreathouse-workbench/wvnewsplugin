@@ -38,6 +38,21 @@ async function fetchBudget(siteId, editionDate) {
   return await call(`/api/print/budget/${encodeURIComponent(siteId)}/${encodeURIComponent(editionDate)}`);
 }
 
+// Move a story to another page of the edition. `from` is the page our list
+// shows: if someone else moved it since, the website refuses (409).
+async function moveStory(siteId, editionDate, storyId, { page, from }) {
+  return await call(`/api/print/budget/${encodeURIComponent(siteId)}/${encodeURIComponent(editionDate)}/stories/${encodeURIComponent(storyId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ pageAssignment: page, from }),
+  });
+}
+
+// One of a story's photos toned by the website for newsprint: { url } to
+// download. mode: 'gray' or 'cmyk'.
+async function tonePhoto({ storyId, url, mode }) {
+  return await call('/api/print/tone', { method: 'POST', body: JSON.stringify({ storyId, url, mode }) });
+}
+
 async function listTemplates({ siteId, kind } = {}) {
   const qs = new URLSearchParams();
   if (siteId) qs.set('siteId', siteId);
@@ -479,7 +494,7 @@ async function fetchPageBinary(downloadUrl) {
 }
 
 module.exports = {
-  fetchSites, fetchBudget, listTemplates, getTemplate, recordPlacement, deletePlacement, publishAds, fetchBinary,
+  fetchSites, fetchBudget, moveStory, tonePhoto, listTemplates, getTemplate, recordPlacement, deletePlacement, publishAds, fetchBinary,
   recordLinersPrinted,
   listSnippets, getSnippet, downloadSnippetBinary,
   getPublicationTemplate, downloadPublicationTemplateBinary, fetchStyleMap,
