@@ -31,7 +31,7 @@ const { adKey, splitAdKey, adFrameLabel, parseAdFrameLabel } = require('./ad-pie
 const { headerSlugFor, orderCategories } = require('./classified-categories.js');
 // Michael 2026-12-17: the master a page gets, by the most specific match.
 const { OPENER_MASTER_NAME, INSIDE_MASTER_NAME, chooseMaster } = require('./master-pick.js');
-const { dateFill } = require('./dateline-fill.js');
+const { dateFill, weekRange, weekText } = require('./dateline-fill.js');
 const { STORY_WRAP, columnsForWidth, photoHeight, pageColumns, largestOpenBox,
   MUG_PT, photosFor, halfWidthPhoto } = require('./story-boxes.js');
 const { pageKind, planPage, matchStories } = require('./page-layouts.js');
@@ -4253,12 +4253,14 @@ function stampFolio(doc, folio, edition, diag) {
   // paragraph style. Find pure-dateline frames on the masters + page and
   // replace their text with the edition date — or only the date in it, when
   // the frame holds anything else, and nothing in a list of pages
-  // (dateline-fill.js).
+  // (dateline-fill.js). A frame in a "FOLIO" style is read for one thing
+  // only, a week ("December 21-27, 2026"): the State Journal's headers.
   if (edition && edition.editionDate) {
     const d2 = new Date(`${edition.editionDate}T00:00:00Z`);
     const longDay = (d) => `${d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })}, ${d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}`;
     const longDate = !isNaN(d2.getTime()) ? longDay(d2) : edition.editionDate;
     const isDateStyle = (nm) => /dateline|todaysdate/i.test(nm || '');
+    const isFolioStyle = (nm) => /folio/i.test(nm || '');
     const containers = [];
     try { for (let i = 0; i < doc.masterSpreads.length; i++) containers.push(doc.masterSpreads.item(i)); } catch {}
     try { for (let i = 0; i < doc.pages.length; i++) containers.push(doc.pages.item(i)); } catch {}
@@ -4276,16 +4278,27 @@ function stampFolio(doc, folio, edition, diag) {
           const np = paras.length;
           if (!np) continue;
           let allDate = true;
+          let allFolio = true;
           for (let p = 0; p < np; p++) {
             let sn = '';
             try { sn = paras.item(p).appliedParagraphStyle.name; } catch {}
             seen[sn] = (seen[sn] || 0) + 1;
             if (!isDateStyle(sn)) allDate = false;
+            if (!isFolioStyle(sn)) allFolio = false;
           }
-          if (!allDate) continue;
+          if (!allDate && !(allFolio && weekRange(story.contents))) continue;
           const parts = datelineParts(story);
           const fill = dateFill(parts);
-          if (fill.how === 'dates' && !isNaN(d2.getTime())) {
+          if (fill.how === 'week' && !isNaN(d2.getTime())) {
+            story.characters.itemByRange(fill.from, fill.to).contents = weekText(d2);
+            let cut = false;
+            try { cut = story.overflows === true; } catch {}
+            if (cut) {
+              const msg = `DATE DOES NOT FIT — "${weekText(d2)}" on ${folio} is too long for its box. Make the box wider or shorten the date.`;
+              if (diag && !diag.includes(msg)) diag.push(msg);
+              console.warn(`[wvnews-print] ${msg}`);
+            }
+          } else if (fill.how === 'dates' && !isNaN(d2.getTime())) {
             // The second first: filling one moves everything after it.
             const nextDay = longDay(new Date(d2.getTime() + 24 * 60 * 60 * 1000));
             story.characters.itemByRange(fill.second.from, fill.second.to).contents = nextDay;
