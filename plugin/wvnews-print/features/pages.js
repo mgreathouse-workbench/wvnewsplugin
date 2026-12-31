@@ -215,6 +215,9 @@ function createPages(ctx) {
     if (!same || front !== (store.state.frontFolio || '')) store.set({ openDocs: names, frontFolio: front });
   }
 
+  // Nothing new is opened or built on an old plugin (features/updates.js).
+  function requireCurrent() { if (ctx.updates) ctx.updates.requireCurrent(); }
+
   // ── The latest artwork, when a page opens ─────────────────────────
   //
   // Michael, 2026-12-31: opening a page from the panel brings in the ads and
@@ -345,6 +348,7 @@ function createPages(ctx) {
     // Downloading would write over the file the spread is split from.
     const sp = spreadOf(recordFor(ed.id, folio));
     if (sp) throw fail(`${folio} is open in ${spreadName(sp)}.`);
+    requireCurrent();
     progress('locking the page');
     let co;
     try {
@@ -750,6 +754,7 @@ function createPages(ctx) {
       show(unit.key);
       return { kind: 'info', text: `${label} is already open.` };
     }
+    requireCurrent();
     const already = folios.filter((f) => recordFor(ed.id, f));
     if (already.length === 1) {
       const sp = spreadOf(recordFor(ed.id, already[0]));
@@ -1059,6 +1064,7 @@ function createPages(ctx) {
 
   function rebuild(folio) {
     return run(`Rebuilding ${folio}`, async ({ progress }) => {
+      requireCurrent();
       const ed = await ctx.editions.refreshCurrent();
       if (!ed) throw fail('Choose an edition first.');
       const page = (ed.pages || []).find((p) => p.folio === folio);
@@ -1189,6 +1195,7 @@ function createPages(ctx) {
   function build() {
     store.set({ confirmBuild: false });
     return run('Building pages', async ({ progress }) => {
+      requireCurrent();
       progress('reading the latest page plan');
       const ed = await ctx.editions.refreshCurrent();
       if (!ed) throw fail('Choose an edition first.');
