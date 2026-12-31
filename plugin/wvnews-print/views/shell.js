@@ -28,6 +28,15 @@ function createShell({ html, cx, fmt, ui, views, meta }) {
         ${footer(s, false)}
       </div>`;
     }
+    const holding = Object.keys(s.checkouts || {}).length;
+    if (s.update && !holding) {
+      return html`<div class="app">
+        ${activity(s)}
+        <div class="content" data-scroll-key="update">${updateScreen(s)}</div>
+        ${status(s)}
+        ${footer(s, true)}
+      </div>`;
+    }
     const view = s.view === 'pages' && !s.edition ? 'setup' : s.view;
     let body;
     if (view === 'pages') body = views.pages.render(s, d);
@@ -38,11 +47,37 @@ function createShell({ html, cx, fmt, ui, views, meta }) {
     return html`<div class="app">
       ${context(s)}
       ${tabs(s, view)}
+      ${s.update ? updateBar(s, holding) : ''}
       ${activity(s)}
       <div class="content" data-scroll-key="${view}${view === 'budget' && s.storyId ? ':story' : ''}">${body}</div>
       ${status(s)}
       ${footer(s, true)}
       ${views.overlays.datePicker(s)}
+    </div>`;
+  }
+
+  // The website has a newer plugin (features/updates.js).
+  function updateScreen(s) {
+    const { version, current } = s.update;
+    return ui.empty({
+      title: 'Update required',
+      text: html`WVNews Print ${version} is out, and you have ${current}. Click Update to open the download page, then:
+        <div class="update-steps">
+          <div>1. Download the file.</div>
+          <div>2. Save your work and quit InDesign.</div>
+          <div>3. Double-click the file and click Install.</div>
+          <div>4. Start InDesign again.</div>
+        </div>`,
+      actions: html`${ui.button({ label: 'Update', action: 'downloadUpdate', variant: 'cta', disabled: !!s.activity })}
+        <div class="update-again">${ui.action({ label: 'Check again', action: 'recheckUpdate', disabled: !!s.activity })}</div>`,
+    });
+  }
+
+  // While you hold pages: finish and check in, but nothing new.
+  function updateBar(s, holding) {
+    return html`<div class="update-bar" role="alert">
+      <div class="update-text"><b>Update required: ${s.update.version}.</b> Check in the ${fmt.plural(holding, 'page')} you have out, then update. You can't open or build other pages until you do.</div>
+      ${ui.button({ label: 'Update', action: 'downloadUpdate', variant: 'cta', disabled: !!s.activity })}
     </div>`;
   }
 

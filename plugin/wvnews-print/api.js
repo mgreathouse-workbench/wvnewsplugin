@@ -30,6 +30,12 @@ async function call(path, init = {}) {
   return data;
 }
 
+// The newest plugin build on the website, or null.
+async function fetchLatestPlugin() {
+  const res = await call('/api/print/plugin');
+  return (res && res.latest) || null;
+}
+
 async function fetchSites() {
   return await call(`/api/print/sites`);
 }
@@ -494,7 +500,7 @@ async function fetchPageBinary(downloadUrl) {
 }
 
 module.exports = {
-  fetchSites, fetchBudget, moveStory, tonePhoto, listTemplates, getTemplate, recordPlacement, deletePlacement, publishAds, fetchBinary,
+  fetchLatestPlugin, fetchSites, fetchBudget, moveStory, tonePhoto, listTemplates, getTemplate, recordPlacement, deletePlacement, publishAds, fetchBinary,
   recordLinersPrinted,
   listSnippets, getSnippet, downloadSnippetBinary,
   getPublicationTemplate, downloadPublicationTemplateBinary, fetchStyleMap,

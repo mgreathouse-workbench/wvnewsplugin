@@ -132,6 +132,7 @@
   const clone = (x) => JSON.parse(JSON.stringify(x));
   const pageFile = (f) => clone(state.pageFiles[f]);
   window.__fakeApi = {
+    fetchLatestPlugin: async () => state.latestPlugin || null,
     fetchSites: async () => { await NET(); return { sites: [
       { id: 'exponent-telegram', name: 'The Exponent Telegram', code: 'EXT', defaultSections: SECTIONS },
       { id: 'state-journal', name: 'State Journal', code: 'SJN', defaultSections: [{ letter: 'A', pageCount: 12 }] },

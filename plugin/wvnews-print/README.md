@@ -208,6 +208,12 @@ Opening a page from the panel brings in what changed since, and says what it did
 
 Check the page in to keep the changes. A page opened outside the panel, or already open, is not checked: use Refresh Artwork.
 
+## Updates
+
+The panel asks the website for the newest build when it starts, after sign-in and every 30 minutes (`features/updates.js`). When there is a newer one, an **Update required** screen replaces the panel, and **Update** opens the website's install page. While you hold pages you get a warning instead: you can finish and check in, but open and build nothing new.
+
+So uploading a build to **Plugin Releases** makes everyone on 0.6.1 or later install it. Deleting that release lifts the notice. If the version typed on the upload form does not match the one in the file's name, nobody is asked to update.
+
 ## Roadmap (not built yet)
 
 - CopyFit / HeadFit auto-fit equivalents (Blox's `copyFit.jsxbin` / `headFit.jsxbin`)

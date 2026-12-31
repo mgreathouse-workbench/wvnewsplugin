@@ -310,6 +310,12 @@ sp-button, sp-action-button, sp-checkbox, .badge, .light, .chevron { flex-shrink
 
 /* ── Empty states ───────────────────────────────────────────────────── */
 
+/* A newer plugin is on the website (features/updates.js). */
+.update-bar { flex: 0 0 auto; display: flex; align-items: center; padding: 8px var(--gutter); border-bottom: 1px solid var(--line); border-left: 4px solid var(--notice); }
+.update-text { flex: 1 1 auto; min-width: 0; margin-right: 10px; line-height: 1.4; }
+.update-steps { text-align: left; margin-top: 12px; }
+.update-again { margin-top: 10px; }
+
 .empty { text-align: center; padding: 48px 20px 24px; }
 .empty-title { font-size: var(--fs-l); font-weight: 700; }
 .empty-text { color: var(--fg-2); margin-top: 6px; line-height: 1.45; }

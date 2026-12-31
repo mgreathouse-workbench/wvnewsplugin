@@ -16,6 +16,7 @@ function createSession(ctx) {
       return;
     }
     store.set({ user: { signedIn: true } });
+    ctx.updates.start();   // not waited for: a slow answer must not hold up the panel
     await loadSites();
     const lastId = persist.lastEditionId;
     if (lastId) {
@@ -66,6 +67,7 @@ function createSession(ctx) {
     return run('Signing in', async () => {
       await auth.exchangeCode(code);
       store.set({ user: { signedIn: true }, signInCode: '', view: 'setup' });
+      ctx.updates.start();
       await loadSites();
       await ctx.editions.load();
       // Pages held from before: their locks need renewing now.

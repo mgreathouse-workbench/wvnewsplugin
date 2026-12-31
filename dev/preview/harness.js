@@ -11,6 +11,7 @@
 //                                       matches, so the panel falls back to…
 //   brightness=0..1                     …InDesign's brightness preference
 //   signedOut=1                         start at the sign-in screen
+//   latest=9.9.9                        the newest plugin on the website
 //   persist=<json>                      seed the state that survives reloads
 
 (async function () {
@@ -18,6 +19,7 @@
   const theme = params.get('theme') || 'dark';
   document.documentElement.setAttribute('data-theme', theme);
   if (params.get('signedOut')) window.__fake.signedIn = false;
+  if (params.get('latest')) window.__fake.latestPlugin = { version: params.get('latest'), filename: `wvnews-print-${params.get('latest')}.ccx` };
   if (params.get('brightness') != null) window.__brightness = Number(params.get('brightness'));
   globalThis.__wvnewsPlugin = params.get('persist') ? JSON.parse(params.get('persist')) : {};
 

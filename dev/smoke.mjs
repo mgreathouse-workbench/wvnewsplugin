@@ -35,8 +35,10 @@ const browser = await puppeteer.launch({ executablePath: CHROME, headless: true 
 
 const results = [];
 
-async function open({ theme = THEME, width = 340, height = 640, signedOut = false, persist = null, query = {} } = {}) {
+async function open({ theme = THEME, width = 340, height = 640, signedOut = false, persist = null, query = {}, fresh = false } = {}) {
   const page = await browser.newPage();
+  // Pages an earlier scenario left checked out come back from localStorage.
+  if (fresh) await page.evaluateOnNewDocument(() => localStorage.removeItem('wvnews-print.held.v1'));
   const errors = [];
   page.on('console', (m) => {
     const t = m.text();
@@ -503,6 +505,36 @@ await scenario('a click lands even when a background repaint arrives mid-click',
   await c.page.mouse.up();
   await idle(c.page);
   expect(/52 stories/.test(await text(c.page)), 'the click was lost');
+  return c;
+});
+
+await scenario('a newer plugin on the website takes over the panel; its button opens the download page', async () => {
+  const c = await open({ width: 320, height: 400, persist: EDITION, fresh: true, query: { latest: '99.0.0' } });
+  const t = await text(c.page);
+  expect(/Update required/.test(t) && /99\.0\.0/.test(t), 'no notice');
+  expect(!(await c.page.$(sel('setView', 'pages'))) && !(await c.page.$(sel('openPage', 'A6'))), 'the panel can still be used');
+  await shot(c.page, 'update-required');
+  await click(c.page, 'downloadUpdate');
+  const urls = (await calls(c.page, 'openExternal')).map((x) => x.args[0]);
+  expect(urls.length === 1 && /^https:.*\/admin\/print-layout\/install$/.test(urls[0]), `opened ${urls}`);
+  return c;
+});
+
+await scenario('holding a page when a newer plugin arrives: warned, able to check in, unable to open more', async () => {
+  const c = await open({ width: 320, height: 400, persist: EDITION, fresh: true });
+  await click(c.page, 'openPage', 'A6');
+  await c.page.evaluate(() => window.__store.set({ message: null, update: { version: '99.0.0', current: '0.6.1' } }));
+  await idle(c.page);
+  const bad = await frameProblems(c.page);
+  expect(!bad.length, bad.join('; '));
+  expect(/Check in the 1 page you have out/.test(await text(c.page)), 'no warning');
+  await shot(c.page, 'update-while-holding');
+  const before = (await calls(c.page, 'checkoutPage')).length;
+  await click(c.page, 'openPage', 'A7');
+  expect(/99\.0\.0 is required/.test(await statusText(c.page)), await statusText(c.page));
+  expect((await calls(c.page, 'checkoutPage')).length === before, 'A7 was locked');
+  await click(c.page, 'checkin', 'A6');
+  expect(/Update required/.test(await text(c.page)) && !(await c.page.$(sel('setView', 'pages'))), 'the notice did not take over');
   return c;
 });
 

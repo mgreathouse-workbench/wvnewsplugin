@@ -89,6 +89,7 @@ const { createActions, fail } = require('./ui/actions.js');
 const { createEvents } = require('./ui/events.js');
 const { createThemeWatcher } = require('./ui/theme.js');
 
+const { createUpdates } = require('./features/updates.js');
 const { createSession } = require('./features/session.js');
 const { createEditions, foliosOf, previewEditionId } = require('./features/editions.js');
 const { createPages } = require('./features/pages.js');
@@ -157,13 +158,14 @@ if (!persist.checkouts && !persist.spreads) {
 }
 
 // Timers from a previous instance of this file, if the context survived.
-for (const k of ['heartbeatTimer', 'sweepTimer', 'safetyTimer', 'verifyTimer', 'clockTimer', 'themeTimer']) {
+for (const k of ['heartbeatTimer', 'sweepTimer', 'safetyTimer', 'verifyTimer', 'clockTimer', 'themeTimer', 'updateTimer']) {
   if (persist[k]) { clearInterval(persist[k]); persist[k] = null; }
 }
 
 const store = createStore({
   booting: true,
   user: null,
+  update: null,          // { version, current } when the website has a newer plugin
   signInCode: '',
   sites: [],
   sitesLoading: false,
@@ -220,7 +222,13 @@ const host = {
     try { return require('os').hostname() || ''; } catch { return ''; }
   },
 };
-const ctx = { store, run, fail, api, auth, id, fmt, persist, prefs, heldDisk, host, colorPlacement, adPiece, spreadPairs };
+// The manifest's version, as UXP reports it. A hard-coded fallback would go
+// stale at the next release, so without one the footer shows none.
+const version = (() => {
+  try { return require('uxp').versions.plugin || ''; } catch { return ''; }
+})();
+const ctx = { version, server: CONFIG.SERVER_BASE, store, run, fail, api, auth, id, fmt, persist, prefs, heldDisk, host, colorPlacement, adPiece, spreadPairs };
+ctx.updates = createUpdates(ctx);
 ctx.session = createSession(ctx);
 ctx.editions = createEditions(ctx);
 ctx.pages = createPages(ctx);
@@ -241,11 +249,7 @@ const views = {
 };
 const meta = {
   server: String(CONFIG.SERVER_BASE || '').replace(/^https?:\/\//, ''),
-  // The manifest's version, as UXP reports it. A hard-coded fallback would
-  // go stale at the next release, so without one the footer shows none.
-  version: (() => {
-    try { return require('uxp').versions.plugin || ''; } catch { return ''; }
-  })(),
+  version,
 };
 const shell = createShell({ ...viewDeps, views, meta });
 
@@ -291,6 +295,9 @@ createEvents({
       openSignIn: () => S.openSignIn(),
       finishSignIn: () => S.finishSignIn(),
       signOut: () => S.signOut(),
+      // a newer plugin
+      downloadUpdate: () => ctx.updates.download(),
+      recheckUpdate: () => ctx.updates.recheck(),
       // navigation and messages
       setView: (v) => N.setView(v),
       goSetup: () => N.setView('setup'),
