@@ -32,10 +32,13 @@ const { headerSlugFor, orderCategories } = require('./classified-categories.js')
 // Michael 2026-12-17: the master a page gets, by the most specific match.
 const { OPENER_MASTER_NAME, INSIDE_MASTER_NAME, chooseMaster } = require('./master-pick.js');
 const { dateFill } = require('./dateline-fill.js');
-const { STORY_WRAP, columnsForWidth, photoHeight, pageColumns, largestOpenBox } = require('./story-boxes.js');
+const { STORY_WRAP, columnsForWidth, photoHeight, pageColumns, largestOpenBox,
+  MUG_PT, photosFor, halfWidthPhoto } = require('./story-boxes.js');
 const { pageKind, planPage, matchStories } = require('./page-layouts.js');
 const { spreadFiles, nearestFolio, FOLIO_KEY, PB_KEY, SPREAD_KEY } = require('./spread-files.js');
 const { pageCapture } = require('./page-capture.js');
+const { photoToning } = require('./photo-toning.js');
+const { pageArt, placeArt, embedLocal } = require('./page-art.js');
 
 // The grid the plugin lays out on. Everything below was previously hardcoded
 // to the Exponent Telegram broadsheet; this names that assumption so it can
@@ -82,6 +85,12 @@ async function tempFolder() {
 
 // Page pictures and safety copies (page-capture.js).
 const capture = pageCapture({ host, tempFolder });
+
+// Photos out for toning and back in (photo-toning.js).
+const toning = photoToning({
+  host, classOf, fetchBinary, writeTemp,
+  folioOfPage: (doc, page) => folioOn(doc, page, runOf(doc)),
+});
 
 async function writeTemp(name, arrayBuffer) {
   const folder = await tempFolder();
@@ -717,7 +726,7 @@ function _placeHeaderBannerSync(id, doc, para, tempPath, slug, widthPt) {
     try { rect.label = 'wvnhdr-start:' + slug; } catch (e) {}
     try { rect.strokeWeight = 0; } catch (e) {}
     try { rect.strokeColor = doc.swatches.itemByName('None'); } catch (e) {}
-    rect.place(tempPath);
+    placeArt(rect, tempPath);
     try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
     try { para.leading = hPt; para.spaceBefore = 2; para.spaceAfter = 1; } catch (e) {}
     return true;
@@ -873,7 +882,7 @@ function _syncColumnHeaders(id, doc, frame, headerUrls) {
         rect.label = 'wvnhdr-col:' + active.slug;
         try { rect.strokeWeight = 0; } catch (e) {}
         try { rect.strokeColor = doc.swatches.itemByName('None'); } catch (e) {}
-        rect.place(tempPath);
+        placeArt(rect, tempPath);
         try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
         try {
           const tfp = col.textFramePreferences;
@@ -1042,7 +1051,7 @@ function placeLinerPhoto(id, doc, frame, anchor, tempPath) {
       const rect = ip.rectangles.add({ geometricBounds: [0, 0, hPt, wPt] });
       try { rect.strokeWeight = 0; } catch (e) {}
       try { rect.strokeColor = doc.swatches.itemByName('None'); } catch (e) {}
-      rect.place(tempPath);
+      placeArt(rect, tempPath);
       try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
       // Make the line tall enough for the portrait + a little room below.
       try { para.leading = hPt + 4; para.spaceAfter = 5; } catch (e) {}
@@ -1820,8 +1829,9 @@ async function placePhotoInSelection(photo, story) {
           const buf = await fetchBinary(photo.url);
           const ext = (photo.url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
           const tempPath = await writeTemp(`${story.id}-photo.${ext}`, buf);
-          frame.place(tempPath);
+          placeArt(frame, tempPath);
           try { frame.fit(id.FitOptions.PROPORTIONALLY); } catch {}
+          toning.stampPhoto(frame, story, photo);
           const caption = frameNamed(itemsOnPage(pc), 'captionFrame');
           if (caption) {
             caption.parentStory.contents = '';   // an earlier photo's words
@@ -1905,8 +1915,10 @@ async function placeStoryIntoSelectedFrame(story, styleMap) {
           }
           console.log('[wvnews-print] target page:', page.name);
 
-          const { created, warnings } = layoutStoryBoxes(doc, page, bb, story, styleMap);
-          await placeStoryPhoto(created.photo, story);
+          const { created, warnings } = layoutStoryBoxes(doc, page, bb, story, styleMap, {
+            sidePhoto: halfWidthPhoto(columnsForWidth(width)),
+          });
+          await placeStoryPhoto(created.photo, story, created);
 
           // Remove the original bounding rectangle (it was just a hint).
           try { bounds.remove(); } catch (e) {
@@ -1965,6 +1977,7 @@ const DEFAULT_STYLES = {
   headline: 'HD HDB Head Bold', deck: 'HDS Head Subheadline',
   byline: 'BY1 Byline 1', byline2: 'BY2 Byline 2', body: 'BCJ Body Copy Justified',
   caption: 'IMU Image Cutline Caption', credit: 'IMR Image Credit', jumpOut: 'JTL Jump Turnline',
+  mugName: 'IMN Image Mugshot Name',
 };
 
 // The paragraph style for a part of a story, or null when the document has
@@ -2079,6 +2092,9 @@ const PACKAGE_LABELS = {
   kicker: 'kickerFrame', headline: 'headlineFrame', deck: 'deckFrame',
   photo: 'photoFrame', caption: 'captionFrame', body: 'bodyFrame',
 };
+// Mugs are numbered; Build's carry their story's number as well (`mug-2-1`).
+const labelFor = (labels, key) => labels[key]
+  || key.replace(/^mug(Name)?(\d+)$/, (_, name, n) => (labels.mugs ? `mug${name ? 'name' : ''}-${labels.mugs}-${n}` : `mug${name || ''}Frame${n}`));
 
 // Draw a story's boxes inside `bounds` (points) and fill in their text. The
 // photo goes in after, with placeStoryPhoto: it has to be downloaded.
@@ -2114,7 +2130,7 @@ function layoutStoryBoxes(doc, page, bounds, story, styleMap, opts = {}) {
     let y = top;
 
     const place = (kind, key, box) => {
-      const frame = page[kind].add({ geometricBounds: box, label: labels[key] });
+      const frame = page[kind].add({ geometricBounds: box, label: labelFor(labels, key) });
       drawn.push(frame);
       created[key] = frame;
       if (opts.bodyFrame) { try { frame.itemLayer = opts.bodyFrame.itemLayer; } catch { /* the active layer */ } }
@@ -2136,7 +2152,8 @@ function layoutStoryBoxes(doc, page, bounds, story, styleMap, opts = {}) {
     };
 
     try {
-      const photo = opts.photo === false ? null : story.photo;
+      const set = photosFor(story);
+      const photo = opts.photo === false ? null : set.photo;
       const photoAt = (x, room) => {
         const h = photoHeight(photo, right - x, room);
         applyTextWrap(place('rectangles', 'photo', [y, x, y + h, right]), STORY_WRAP.photo);
@@ -2190,12 +2207,53 @@ function layoutStoryBoxes(doc, page, bounds, story, styleMap, opts = {}) {
         photoAt(right - (columns * (width + 9)) / of + 9, bottom - y);
       }
 
+      // The mugs sit in the text, each at the right of a column of its own from
+      // the first one on, as the old Blox blocks had them. Columns under a side
+      // photo are left to it.
+      const placeMugs = (columns) => {
+        const open = Math.max(1, columns - (side && created.photo ? opts.sidePhoto.columns : 0));
+        const step = (width + 9) / columns;
+        const foot = Array(open).fill(y);
+        set.mugs.forEach((mug, i) => {
+          const col = i % open;
+          const x = left + col * step + Math.max(0, step - 9 - MUG_PT.width);
+          const top0 = foot[col];
+          if (top0 + MUG_PT.height > bottom) {
+            warnings.push(`MUGSHOT LEFT OFF — "${firstWords(story.headline)}" on ${where} has no room for ${mug.caption || 'a mugshot'}.`);
+            return;
+          }
+          const n = i + 1;
+          const x2 = x + MUG_PT.width;
+          applyTextWrap(place('rectangles', `mug${n}`, [top0, x, top0 + MUG_PT.height, x2]), STORY_WRAP.mug);
+          let end = top0 + MUG_PT.height + STORY_WRAP.mug[2];
+          if (mug.caption) {
+            const name = place('textFrames', `mugName${n}`, [end, x, Math.min(bottom, end + 40), x2]);
+            name.parentStory.contents = storyFieldText('caption', mug.caption);
+            styleStoryParagraphs(doc, name.parentStory, ['mugName'], styleMap);
+            end = fitTextHeight(name, bottom) + STORY_WRAP.mugName[2];
+            applyTextWrap(name, STORY_WRAP.mugName);
+          }
+          foot[col] = end + STORY_WRAP.mug[0];
+        });
+      };
+
       if (opts.columns) opts.columns(body);
       else {
         try {
           body.textFramePreferences.textColumnCount = columnsForWidth(width);
           body.textFramePreferences.textColumnGutter = 9;
         } catch (e) { console.warn('[wvnews-print] could not set body columns:', e); }
+      }
+      if (set.mugs.length) {
+        let columns = 1;
+        try { columns = Number(body.textFramePreferences.textColumnCount) || 1; } catch { /* one column */ }
+        placeMugs(columns);
+      }
+      // The text goes in at the back and everything else in front of it, so a
+      // photo or cutline is never behind the story (Sarah Gaynor, 2026-12-30).
+      for (const f of drawn) {
+        if (f === body) continue;
+        try { f.bringToFront(); } catch { /* in the order it was drawn */ }
       }
       const regions = bylineRegions(story.byline);
       if (opts.dateline && story.dateline) regions.push({ text: storyFieldText('dateline', story.dateline), key: 'dateline' });
@@ -2230,11 +2288,19 @@ function storyFitsBoxes(doc, frame) {
   });
 }
 
-// Download a story's photo into its box, filling it edge to edge.
-async function placeStoryPhoto(frame, story) {
-  if (!frame || !story.photo || !story.photo.url) return false;
-  const ok = await placeUrlIntoFrame(frame, story.photo.url, `${story.id || 'story'}-photo`);
-  if (ok) { try { frame.fit(host().FitOptions.FILL_PROPORTIONALLY); } catch { /* as placed */ } }
+// Download a story's photo into its box, filling it edge to edge, and its
+// mugs into theirs (`created` is what layoutStoryBoxes drew).
+async function placeStoryPhoto(frame, story, created = {}) {
+  const fill = async (box, photo, name) => {
+    if (!box || !photo || !photo.url) return false;
+    const ok = await placeUrlIntoFrame(box, photo.url, `${story.id || 'story'}-${name}`);
+    if (ok) { try { box.fit(host().FitOptions.FILL_PROPORTIONALLY); } catch { /* as placed */ } }
+    if (ok) toning.stampPhoto(box, story, photo);
+    return ok;
+  };
+  const { photo, mugs } = photosFor(story);
+  const ok = await fill(frame, photo, 'photo');
+  for (let i = 0; i < mugs.length; i++) await fill(created[`mug${i + 1}`], mugs[i], `mug${i + 1}`);
   return ok;
 }
 
@@ -2367,12 +2433,17 @@ function storyOverset(story) {
 }
 
 // `story` holds `fullText` up to `bodyEnd`. Cutting it can move its lines, so
-// give up whole sentences until everything left shows. Returns where the body
+// give up a sentence at a time, or a word when the sentence is a long one,
+// until everything left shows. Returns where the body
 // ends now (the jump page takes the rest) and whether all of it shows.
 function fitJumpBody(story, fullText, bodyEnd, maxSteps = 80) {
   let end = bodyEnd;
   for (let step = 0; step < maxSteps && storyOverset(story); step++) {
-    const cut = previousBreak(fullText, end);
+    let cut = previousBreak(fullText, end);
+    if (end - cut > 120) {
+      const space = fullText.slice(0, end).search(/\s+\S*$/);
+      if (space > 0) cut = space;
+    }
     if (cut <= 0) break;
     try { story.characters.itemByRange(cut, end - 1).remove(); } catch { break; }
     end = cut;
@@ -2396,16 +2467,27 @@ function visibleLength(frame, total) {
 }
 
 // Where to cut `text` so that no more than `visible` characters stay: after a
-// paragraph or a sentence, or failing both, between words.
-function sentenceCut(text, visible) {
+// paragraph or a sentence that ends at `near` or later, or failing both,
+// between words. `near` keeps the cut by the foot of the column: a sentence
+// that ended well above it left a hole there (Sarah Gaynor, 2026-12-30).
+function sentenceCut(text, visible, near = 0) {
   if (visible >= text.length) return text.length;
-  for (let i = visible - 1; i > 0; i--) {
+  for (let i = visible - 1; i > 0 && i >= near; i--) {
     const ch = text.charAt(i);
     if (ch === '\r') return i + 1;
     if ((ch === '.' || ch === '!' || ch === '?') && /\s/.test(text.charAt(i + 1))) return i + 1;
   }
   const space = text.lastIndexOf(' ', visible);
   return space > 0 ? space : visible;
+}
+
+// Where the second-last line that shows in `frame` starts: a cut from there on
+// leaves less than two lines open.
+function nearFoot(frame) {
+  try {
+    const n = frame.lines.length;
+    return n > 2 ? Math.max(0, frame.lines.item(n - 2).characters.item(0).index) : 0;
+  } catch { return 0; }
 }
 
 // How far a paragraph rule above the first line reaches over the frame's top.
@@ -2470,8 +2552,37 @@ function addTurnline(doc, source, line, styleMap) {
   });
 }
 
-// Cut the story in `source` for a jump. Returns { overflowText, placed, fits }:
-// the text for the jump page, whether the jump line went on, and whether all
+// The labels that tie the two ends of a jump together, so it can be put back
+// (putJumpBack). A story's text is only ever in one place: on its page, on the
+// jump page, or held by the panel between Capture and Drop Jump. Leaving the
+// whole story overset on the first page, as Blox did, would print the end of
+// it twice as soon as someone made that box deeper (Michael, 2026-12-30).
+const JUMP_OUT = 'wvnews-jump-out';     // on the story's frame: { key, joiner }
+const JUMP_LINE = 'wvnews-jump-line';   // on the "See SLUG, A10" box: the key
+const JUMP_IN = 'wvnews-jump-in';       // on the continuation's frame: the key
+const JUMP_HEAD = 'wvnews-jump-head';   // on its header, when that is a box of its own
+const setLabel = (it, name, value) => { try { it.insertLabel(name, value); } catch { /* takes no label */ } };
+const labelOf = (it, name) => { try { return it.extractLabel(name) || ''; } catch { return ''; } };
+const jumpOutOf = (it) => { try { return JSON.parse(labelOf(it, JUMP_OUT)) || null; } catch { return null; } };
+let jumpCount = 0;
+
+// Every text frame in the open documents that `test` accepts: [{ doc, frame }].
+function openFrames(test) {
+  const out = [];
+  const docs = host().app.documents;
+  for (let d = 0; d < docs.length; d++) {
+    const doc = docs.item(d);
+    for (let i = 0; i < doc.stories.length; i++) {
+      let frames = [];
+      try { frames = asList(doc.stories.item(i).textContainers); } catch { /* none */ }
+      for (const frame of frames) if (test(frame)) out.push({ doc, frame });
+    }
+  }
+  return out;
+}
+
+// Cut the story in `source` for a jump. Returns { overflowText, joiner, key, placed, fits }:
+// the text for the jump page, the space or paragraph break taken out before it, whether the jump line went on, and whether all
 // the text left on this page shows. null when the frame is too short to show
 // any of the story above a jump line; then nothing has changed.
 function cutForJump(doc, source, line, styleMap) {
@@ -2486,7 +2597,7 @@ function cutForJump(doc, source, line, styleMap) {
 
   // Take out characters rather than set the contents, which would strip every
   // paragraph's style.
-  let end = sentenceCut(fullText, visible);
+  let end = sentenceCut(fullText, visible, over ? nearFoot(source) : 0);
   while (end > 0 && /\s/.test(fullText.charAt(end - 1))) end--;
   const length = story.contents.length;
   if (end < length) {
@@ -2494,7 +2605,13 @@ function cutForJump(doc, source, line, styleMap) {
     catch { story.contents = fullText.slice(0, end); }
   }
   const fit = fitJumpBody(story, fullText, end);
-  return { overflowText: fullText.slice(fit.end).replace(/^\s+/, ''), placed: !!tag, fits: fit.fits };
+  const rest = fullText.slice(fit.end);
+  const overflowText = rest.replace(/^\s+/, '');
+  const joiner = rest.slice(0, rest.length - overflowText.length);
+  const key = `${Date.now().toString(36)}-${++jumpCount}`;
+  setLabel(source, JUMP_OUT, JSON.stringify({ key, joiner }));
+  if (tag) setLabel(tag, JUMP_LINE, key);
+  return { overflowText, joiner, key, placed: !!tag, fits: fit.fits };
 }
 
 // The slug as both ends of a jump print it: "See DATA CENTER, A11" on the
@@ -2608,6 +2725,8 @@ async function captureSourceForJump(slug, styleMap) {
             sourceFile: (src && src.fileName) || activeDocument().name,
             slug: safeSlug,
             overflowText,
+            joiner: cut.joiner,
+            jumpKey: cut.key,
             overflowChars: overflowText.length,
             turnlinePlaced: cut.placed,
             turnlineFits: cut.fits,
@@ -2724,6 +2843,22 @@ async function completeJumpToFrame(pending, styleMap) {
           }
           if (groupedStoryMessage(dest, 'destination frame')) { restoreUnits(); throw new Error(groupedStoryMessage(dest, 'destination frame')); }
           if (!dest.parentStory) { restoreUnits(); throw new Error('Selection is not a text frame.'); }
+          if (!drawn && String(dest.parentStory.contents || '').trim()) {
+            restoreUnits();
+            throw new Error('That frame already has text in it, which the jump would replace. Select an empty frame, or select nothing to have one drawn.');
+          }
+          if (pending.jumpKey && openFrames((f) => labelOf(f, JUMP_IN) === pending.jumpKey).length) {
+            restoreUnits();
+            throw new Error('This jump is already on a page. Dropping it again would print the text twice.');
+          }
+          // The page it starts on has to be open: its "See …" line gets this
+          // page's folio, and if it was closed without saving after Capture, the
+          // whole story is still on it and dropping the rest would print it twice.
+          if (pending.jumpKey && !openFrames((f) => { const o = jumpOutOf(f); return !!o && o.key === pending.jumpKey; }).length) {
+            restoreUnits();
+            const from = pending.sourceFolio || pending.sourcePage;
+            throw new Error(`Open ${from} first, where the story starts, then come back here and click Drop Jump. If ${from} is open, its jump was undone or not saved: click Cancel and capture it again.`);
+          }
 
           const destPage = (() => {
             try { return dest.parentPage?.name || ''; } catch { return ''; }
@@ -2754,6 +2889,12 @@ async function completeJumpToFrame(pending, styleMap) {
           const headerBlock = `${safeSlug}\r${jumpInLine}`;
           const composed = overflow ? `${headerBlock}\r\r${overflow}` : headerBlock;
           dStory.contents = composed;
+          if (pending.jumpKey) {
+            // The text is wherever this label is, on the first of its frames.
+            let first = dest;
+            try { first = asList(dStory.textContainers)[0] || dest; } catch { /* the one frame */ }
+            setLabel(first, JUMP_IN, pending.jumpKey);
+          }
 
           // Style the paragraphs in place.
           try {
@@ -2862,6 +3003,97 @@ async function completeJumpToFrame(pending, styleMap) {
 
 // Legacy single-document Dead Drop kept for backwards compatibility —
 // not used by the new two-phase UI but still exported in case.
+// Put a jump's text back at the end of its story, off the jump page, so it can
+// be cut again. `pending` is a captured jump that was never dropped; without
+// one, the selected frame says which jump: either end of it will do.
+//
+// Both ends must be open. The text goes back first and is checked, and only
+// then comes off the jump page, so a failure loses nothing.
+async function putJumpBack(pending = null) {
+  const id = host();
+  return await new Promise((resolve, reject) => {
+    id.app.doScript(
+      async () => {
+        try {
+          let key = pending && pending.jumpKey;
+          if (pending && !key) throw new Error('This jump was captured by an older version of the panel, so it cannot be put back. Drop it on a page instead.');
+          if (!key) {
+            const sel = id.app.selection;
+            const item = sel && sel.length ? sel[0] : null;
+            const frames = [item];
+            try { frames.push(...asList(item.parentTextFrames)); } catch { /* not a cursor */ }
+            try { frames.push(...asList(item.parentStory.textContainers)); } catch { /* no text */ }
+            for (const f of frames.filter(Boolean)) {
+              const out = jumpOutOf(f);
+              key = labelOf(f, JUMP_IN) || labelOf(f, JUMP_HEAD) || labelOf(f, JUMP_LINE) || (out && out.key);
+              if (key) break;
+            }
+            if (!key) throw new Error('Select the story, its “See …” line or its continuation first. Jumps made before this version cannot be put back.');
+          }
+          const sources = openFrames((f) => { const o = jumpOutOf(f); return !!o && o.key === key; });
+          if (!sources.length && pending) {
+            // Its page is open without the jump (closed unsaved, or undone), so
+            // the story there is whole and the held text is a second copy.
+            const docs = id.app.documents;
+            for (let d = 0; d < docs.length; d++) {
+              if (docs.item(d).name === pending.sourceDocName) { resolve({ chars: 0, letGo: true, sourceDoc: pending.sourceDocName, destDoc: '' }); return; }
+            }
+          }
+          if (!sources.length) throw new Error(`Open the page the story starts on${pending && pending.sourceFolio ? ` (${pending.sourceFolio})` : ''} first. Nothing was changed.`);
+          const dests = pending ? [] : openFrames((f) => labelOf(f, JUMP_IN) === key);
+          if (!pending && !dests.length) throw new Error('Open the page the story jumps to as well. Nothing was changed.');
+          // A page file copied by hand carries its labels with it.
+          if (sources.length > 1 || dests.length > 1) throw new Error('Two open pages hold the same jump. Close the one that is a copy. Nothing was changed.');
+
+          let text = pending ? String(pending.overflowText || '') : '';
+          const dest = dests[0] || null;
+          if (dest) {
+            const paras = String(dest.frame.parentStory.contents || '').split('\r');
+            const header = paras.slice(0, 3).findIndex((p) => /^\(Continued from /i.test(p.trim()));
+            const heads = openFrames((f) => labelOf(f, JUMP_HEAD) === key);
+            if (header < 0 && !heads.length) throw new Error('The “(Continued from …)” line is gone from the jump page, so the panel cannot tell where the story starts. Put the line back, or move the text by hand.');
+            const rest = paras.slice(header + 1);
+            while (header >= 0 && rest.length && !rest[0].trim()) rest.shift();
+            text = rest.join('\r').replace(/\s+$/, '');
+          }
+
+          const source = sources[0].frame;
+          const story = source.parentStory;
+          const { joiner = ' ' } = jumpOutOf(source);
+          const before = String(story.contents || '').length;
+          const add = text ? `${joiner}${text}` : '';
+          const undo = () => {
+            const now = String(story.contents || '').length;
+            if (now > before) story.characters.itemByRange(before, now - 1).remove();
+          };
+          if (add) story.insertionPoints.lastItem().contents = add;
+          if (String(story.contents || '').length !== before + add.length) {
+            undo();
+            throw new Error('The text could not be put back whole, so nothing was changed.');
+          }
+          if (dest) {
+            try {
+              if (dest.frame.label === 'jumpFrame') dest.frame.remove();
+              else { dest.frame.parentStory.contents = ''; setLabel(dest.frame, JUMP_IN, ''); }
+            } catch (e) { undo(); throw e; }
+            for (const { frame } of openFrames((f) => labelOf(f, JUMP_HEAD) === key)) {
+              try { frame.parentStory.contents = ''; setLabel(frame, JUMP_HEAD, ''); } catch { /* the header stays */ }
+            }
+          }
+          for (const { frame } of openFrames((f) => labelOf(f, JUMP_LINE) === key)) {
+            try { frame.remove(); } catch { /* the line stays */ }
+          }
+          setLabel(source, JUMP_OUT, '');
+          resolve({ chars: text.length, sourceDoc: sources[0].doc.name, destDoc: dest ? dest.doc.name : '' });
+        } catch (e) { reject(e); }
+      },
+      id.ScriptLanguage.UXPSCRIPT, undefined,
+      id.UndoModes.ENTIRE_SCRIPT,
+      'WVNews Print: put jump back',
+    );
+  });
+}
+
 async function threadAndJump(slug, styleMap) {
   const id = host();
   console.log('[wvnews-print] threadAndJump: starting slug=', slug);
@@ -3039,8 +3271,9 @@ async function flowIntoFrame(frame, bindKind, value, styleHint, styleMap, story)
     const buf = await fetchBinary(photo.url);
     const ext = (photo.url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
     const tempPath = await writeTemp(`${story.id}-${bindKind}.${ext}`, buf);
-    frame.place(tempPath);
+    placeArt(frame, tempPath);
     try { frame.fit(id.FitOptions.PROPORTIONALLY); } catch {}
+    toning.stampPhoto(frame, story, photo);
     return;
   }
   if (frame.parentStory) {
@@ -3155,7 +3388,7 @@ async function placeStoryInBox(pc, box, story, styleMap) {
           });
           const frames = Object.values(created).filter(Boolean);
           for (const f of frames) { try { f.insertLabel('wvnews-asset-id', String(story.id)); } catch { /* takes no label */ } }
-          try { await placeStoryPhoto(created.photo, story); } catch (e) {
+          try { await placeStoryPhoto(created.photo, story, created); } catch (e) {
             warnings.push(`PHOTO NOT PLACED: ${e?.message || e}`);
           }
           const { shown, total } = shownLength(created.body.parentStory, created.body);
@@ -3492,8 +3725,9 @@ async function placeAndBindStoryBlock(blockId, story, anchor, styleMap = null) {
         const buf = await fetchBinary(url);
         const ext = (url.split('?')[0].split('.').pop() || 'jpg').slice(0, 4);
         const tempPath = await writeTemp(`${story.id}-photo.${ext}`, buf);
-        photoRect.place(tempPath);
+        placeArt(photoRect, tempPath);
         try { photoRect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch {}
+        toning.stampPhoto(photoRect, story, { url });
         try { photoRect.insertLabel('wvnews-asset-id', String(story.id)); } catch {}
         framesBound.push('photo');
       } catch (e) {
@@ -4820,7 +5054,7 @@ async function placeUrlIntoFrame(frame, url, namePrefix) {
     })();
     const tempPath = await writeTemp(`${namePrefix}.${ext}`, buf);
     if (typeof frame.place === 'function') {
-      frame.place(tempPath);
+      placeArt(frame, tempPath);
       return true;
     }
   } catch (e) {
@@ -5085,6 +5319,10 @@ function fillJumpLanding(doc, page, spread, jumpQueue, styleMap, { diag = null, 
         tfp.autoSizingType = id.AutoSizingTypeEnum.HEIGHT_ONLY;
       } catch {}
     }
+    if (item.key) {
+      setLabel(bodyBox, JUMP_IN, item.key);
+      if (headBox) setLabel(headBox, JUMP_HEAD, item.key);
+    }
     filled++;
     const { shown, total } = shownLength(bodyBox.parentStory, bodyBox);
     const what = `"${slug}" from ${from}`;
@@ -5165,7 +5403,7 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
     if (!asset.photo) return;
     if (asset.photo.url) {
       const f = findField('photo');
-      if (f) await placeUrlIntoFrame(f, asset.photo.url, `story-${asset.id}-photo`);
+      if (f && await placeUrlIntoFrame(f, asset.photo.url, `story-${asset.id}-photo`)) toning.stampPhoto(f, asset, asset.photo);
     }
     // The cutline and credit share a box: `imagecaptionN`, or `captionN` when
     // the snippet gives the credit no box of its own.
@@ -5187,7 +5425,8 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
     const overflow = captureOverflow(doc, frame, styleMap, slug, opts.jumpFolio,
       (line) => { if (opts.diag) opts.diag.push(line); });
     if (overflow) {
-      opts.jumpQueue.push({ slug, text: overflow, sourceFolio: opts.folio || '' });
+      const out = jumpOutOf(frame);
+      opts.jumpQueue.push({ slug, text: overflow, sourceFolio: opts.folio || '', key: (out && out.key) || '' });
       console.log(`[wvnews-print] jump: ${asset.id} overflows -> "See ${slug}, ${opts.jumpFolio}" (${overflow.length} chars queued)`);
     }
   };
@@ -5292,7 +5531,7 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
       try {
         const { created, warnings } = layoutStoryBoxes(doc, page, null, asset, styleMap, {
           bodyFrame: box.frame,
-          labels: { kicker: `kicker-${n}`, headline: `headline-${n}`, deck: `deck-${n}`, photo: `photo-${n}`, caption: `imagecaption-${n}` },
+          labels: { kicker: `kicker-${n}`, headline: `headline-${n}`, deck: `deck-${n}`, photo: `photo-${n}`, caption: `imagecaption-${n}`, mugs: n },
           photo: !ownPhoto, kicker: true, dateline: true, leadIn: true,
           columns: (frame) => applyAutoColumns(doc, frame),
           where: opts.folio || 'this page',
@@ -5307,8 +5546,8 @@ async function placeStoryAsset(page, spread, asset, styleMap, opts = {}) {
         }
         for (const line of warnings) { console.warn(`[wvnews-print] ${line}`); if (opts.diag) opts.diag.push(line); }
         queueJump(box.frame);
-        if (ownPhoto) await placePhoto();
-        else await placeStoryPhoto(created.photo, asset);
+        if (ownPhoto && photosFor(asset).photo) await placePhoto();
+        await placeStoryPhoto(ownPhoto ? null : created.photo, asset, created);
         return;
       } catch (e) {
         console.warn('[wvnews-print] story boxes failed; the story goes in as one box:', e?.message || e);
@@ -5695,7 +5934,7 @@ async function placeAdSlotsForPage(doc, pageObj, planPage, contentByKey, diag) {
           } catch (e) {
             console.warn('[wvnews-print] could not preset fitting for', frameLabel, e?.message || e);
           }
-          rect.place(tempPath);
+          placeArt(rect, tempPath);
           stampArtVersion(rect, content.artVersion);
           try {
             rect.fit(id.FitOptions.CONTENT_TO_FRAME);
@@ -5775,7 +6014,7 @@ async function placeAdSized(asset) {
             try { rect.label = frameLabel; } catch (e) {}
             try { rect.strokeWeight = 0; } catch (e) {}
             try { applyTextWrap(rect, AD_WRAP_PT); } catch (e) {}
-            rect.place(tempPath);
+            placeArt(rect, tempPath);
             stampArtVersion(rect, asset.artVersion);
             try { rect.fit(id.FitOptions.FILL_PROPORTIONALLY); } catch (e) {}
           } finally {
@@ -5814,7 +6053,7 @@ function placedAdOrderIdsOnActivePage() {
   return out;
 }
 
-// ── Refresh the ads already on this page ─────────────────────────────
+// ── Refresh the artwork already on a page ────────────────────────────
 //
 // An ad's artwork is placed ONCE, while Build Pages runs. A proof approved
 // afterwards changes nothing about the page already built: it still holds the
@@ -5822,108 +6061,38 @@ function placedAdOrderIdsOnActivePage() {
 // every manual change the designer has made since, which is too high a price
 // for one late approval.
 //
-// This re-places only the wells whose artwork has arrived, in the document
-// that is open, and leaves everything else exactly as it is.
-//
-// It works off the frame LABELS the build wrote — `order-<id>` and
-// `filler-<id>` — so it operates on the artist's real page rather than on a
-// plan, and a frame they moved or resized keeps its new geometry. The frame
-// is still the sold size as far as this is concerned; only its contents
-// change.
+// This re-places only what changed, or whose file is missing, and leaves
+// everything else exactly as it is (page-art.js). It works off the frame
+// LABELS the build wrote, so it operates on the artist's real page rather
+// than on a plan, and a frame they moved or resized keeps its new geometry.
 //
 // Tina 2026-11-09: a piece's well is `order-<id>#<piece>`. Its artwork is that
-// piece's approved proof, so the refetch asks for the order id WITH ?piece=;
-// the label read whole would ask for an order called "<id>#<piece>" and 404.
+// piece's approved proof, so the refetch asks for the order id WITH ?piece=.
 //
 // Michael 2026-12-17: a well that already holds art is swapped too when newer
 // artwork is approved for this run — the version stamped on the frame (or,
 // for a frame placed before stamping, the one the System recorded) differs
-// from the version that prints now. `swapped` lists the order wells that
-// changed, for the caller to record, which clears the System's "On the page
-// with older artwork" flag.
-async function refreshPlacedAdsOnActivePage(editionId) {
-  const id = host();
-  const pc = pageContext();
-  const { doc } = pc;
+// from the version that prints now.
+const { updateArt } = pageArt({
+  host, toning, itemsOnPage, parseAdFrameLabel, fetchAssetContent, fetchBinary, writeTemp, artVersionOn, stampArtVersion,
+});
+
+// The page being worked on, for the Refresh Artwork button.
+async function refreshPlacedAdsOnActivePage(editionId, { stories = null, headers = null } = {}) {
   if (!editionId) throw new Error('No edition selected.');
+  const pc = pageContext();
+  const r = await updateArt(pc.doc, [pc], { editionId, stories, headers });
   // The page's own file and folio, for the placement records: in a spread,
   // not the spread's name, and not every ad on it under one folio (§6.3).
-  const where = { folio: pc.folio, fileName: pc.fileName };
+  const swapped = r.swapped.map(({ folio, ...ad }) => ad);
+  return { ...r, swapped, folio: pc.folio, fileName: pc.fileName };
+}
 
-  // Every labelled ad well on this page, with its holding caption if it has
-  // one. The caption is a separate frame the build labelled
-  // `<frameLabel>-holding`, and it must go when real artwork lands or the
-  // order number prints over the ad.
-  const wells = [];
-  const captions = {};
-  for (const it of itemsOnPage(pc)) {
-    try {
-      const label = String(it.label || '');
-      const ad = parseAdFrameLabel(label);
-      if (!ad) continue;
-      // Keyed by the well's label exactly as written, as `w.frameLabel` is.
-      if (ad.holding) { captions[label.slice(0, -'-holding'.length)] = it; continue; }
-      wells.push({ frame: it, kind: ad.kind, assetId: ad.id, pieceKey: ad.pieceKey, frameLabel: label });
-    } catch (e) { /* skip an item we cannot read */ }
-  }
-  if (!wells.length) return { checked: 0, replaced: 0, unchanged: 0, failed: 0, details: [], swapped: [], ...where };
-
-  let replaced = 0, unchanged = 0, failed = 0;
-  const details = [];
-  const swapped = [];
-  for (const w of wells) {
-    try {
-      const content = await fetchAssetContent(editionId, w.kind, w.assetId, w.pieceKey);
-      if (!content || !content.fileUrl) {
-        unchanged++;
-        details.push(`${w.frameLabel}: still no approved artwork`);
-        continue;
-      }
-      // Already holding a graphic? Then it stays, unless newer artwork is
-      // approved for this run. Re-placing current art would be slow and
-      // would reset any crop the designer applied.
-      let hasGraphic = false;
-      try { hasGraphic = (w.frame.graphics && w.frame.graphics.length > 0); } catch (e) {}
-      const now = content.artVersion != null && content.artVersion !== '' ? String(content.artVersion) : '';
-      let was = '';
-      if (hasGraphic) {
-        was = artVersionOn(w.frame) || (content.placedVersion != null ? String(content.placedVersion) : '');
-        if (!now || !was || was === now) {
-          unchanged++;
-          details.push(`${w.frameLabel}: artwork already placed${now && was === now ? ` (v${now}, current)` : ''}`);
-          continue;
-        }
-      }
-
-      const buf = await fetchBinary(content.fileUrl);
-      const ext = (String(content.fileUrl).split('?')[0].split('.').pop() || 'pdf').slice(0, 4);
-      // The version in the name: InDesign links the file at this path, and a
-      // second swap into the same frame must not reuse the first one's file.
-      const tempPath = await writeTemp(`${w.frameLabel}-refresh${now ? `-v${now}` : ''}.${ext}`, buf);
-      try {
-        w.frame.frameFittingOptions.fittingOnEmptyFrame = id.EmptyFrameFittingOptions.CONTENT_TO_FRAME;
-      } catch (e) {}
-      w.frame.place(tempPath);
-      stampArtVersion(w.frame, now);
-      try { w.frame.fit(id.FitOptions.CONTENT_TO_FRAME); } catch (e) {
-        console.warn('[wvnews-print] refresh: fit failed for', w.frameLabel, e?.message || e);
-      }
-      // The grey holding fill and its caption are now wrong.
-      try { w.frame.fillColor = doc.swatches.item('None'); } catch (e) {}
-      try { w.frame.strokeWeight = 0; } catch (e) {}
-      const cap = captions[w.frameLabel];
-      if (cap) { try { cap.remove(); } catch (e) {} }
-      replaced++;
-      if (w.kind === 'order') swapped.push({ assetId: w.assetId, pieceKey: w.pieceKey || null, frameLabel: w.frameLabel });
-      details.push(`${w.frameLabel}: ${was ? `newer artwork placed (v${was} → v${now})` : 'artwork placed'}`
-        + `${content.advertiser ? ` — ${content.advertiser}` : ''}`);
-    } catch (e) {
-      failed++;
-      details.push(`${w.frameLabel}: FAILED — ${e?.message || e}`);
-      console.warn('[wvnews-print] refresh failed for', w.frameLabel, e?.message || e);
-    }
-  }
-  return { checked: wells.length, replaced, unchanged, failed, details, swapped, ...where };
+// Every page of a document just opened. `holds`: folios to leave as they are.
+async function refreshOpenedDoc(doc, { editionId, holds = [], stories = null, headers = null }) {
+  const pages = [];
+  for (let i = 0; i < doc.pages.length; i++) pages.push(contextFor(doc, doc.pages.item(i)));
+  return await updateArt(doc, pages, { editionId, holds, stories, headers });
 }
 
 // Page count of the active document (for Full-Color page gating).
@@ -6935,6 +7104,7 @@ function openDocumentNames() {
 // (e.g. close on check-in, keep open on "save without checking in").
 async function saveAndReadPageBytes({ doc, fileName }) {
   const target = doc || activeDocument();
+  embedLocal(target);   // a page opened before the plugin embedded what it places
   try { await target.save(); }
   catch (e) {
     // Some InDesign builds require an explicit destination on the
@@ -6990,15 +7160,19 @@ async function closePageDoc(doc) {
 // (spread-files.js; DESIGN-spread-documents.md §3 and §10). The run document
 // and the page files are named like every checked-out page, so
 // findOpenDocByTempPath and bringPageToFront find the run's window.
-const { assembleSpread, splitSpread } = spreadFiles({
+const { assembleSpread, splitSpread: splitOpenSpread } = spreadFiles({
   host, tempFolder, cloudPageTempName, previewOf: (doc) => capture.previewOf(doc),
 });
+async function splitSpread(args) {
+  if (args.doc) embedLocal(args.doc);
+  return await splitOpenSpread(args);
+}
 
 module.exports = {
   placeTemplate, flowIntoSelectedFrame, placePhotoInSelection, placeMarketplaceBlock,
   updateSectionHeaders,
   flowFullStoryIntoLabelledFrames, threadAndJump,
-  captureSourceForJump, completeJumpToFrame,
+  captureSourceForJump, completeJumpToFrame, putJumpBack, sentenceCut,
   placeStoryIntoSelectedFrame,
   placeAndBindStoryBlock,
   autoPaginatePage,
@@ -7008,11 +7182,13 @@ module.exports = {
   activeDocument, activePageLabel, activeDocFolio, activePageFileName, pageContext, pageContextOf,
   itemsOnPage, placeMarketplaceBlockAt,
   placeAdSized, placedAdOrderIdsOnActivePage, activeDocPageCount,
-  refreshPlacedAdsOnActivePage, slotIdentity,
+  refreshPlacedAdsOnActivePage, refreshOpenedDoc, slotIdentity,
   openDownloadedPage, reopenPageFile, createBlankPage, findOpenDocByTempPath, saveAndReadPageBytes, readPageBytes, closePageDoc,
   assembleSpread, splitSpread,
   previewOf: capture.previewOf, previewOfBytes: capture.previewOfBytes,
   copyOf: capture.copyOf, changedSince: capture.changedSince,
+  listPhotos: toning.listPhotos, placeToned: toning.placeToned, chooseToningFolder: toning.chooseToningFolder,
+  exportForToning: toning.exportForToning, importToned: toning.importToned, placeTonedFrom: toning.placeTonedFrom,
   closeOpenPageDoc, abortPlaceGun, activeDocIsPage, bringPageToFront, openDocumentNames,
   changeSnippetOnPage, openPageFor,
   uiBrightness, frameToJumpFrom,

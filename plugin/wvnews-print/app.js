@@ -93,12 +93,14 @@ const { createSession } = require('./features/session.js');
 const { createEditions, foliosOf, previewEditionId } = require('./features/editions.js');
 const { createPages } = require('./features/pages.js');
 const { createBudget, SITE_TO_PUB_PROFILE } = require('./features/budget.js');
+const { createToning } = require('./features/toning.js');
 const { createMarketplace } = require('./features/marketplace.js');
 const { createNavigation } = require('./features/navigation.js');
 
 const { createCommon } = require('./views/common.js');
 const { createShell } = require('./views/shell.js');
 const { createPagesView } = require('./views/pages.js');
+const { createToningView } = require('./views/toning.js');
 const { createBudgetView } = require('./views/budget.js');
 const { createMarketplaceView } = require('./views/marketplace.js');
 const { createSetupView } = require('./views/setup.js');
@@ -143,6 +145,7 @@ const heldDisk = {
     try { globalThis.localStorage.setItem(HELD_KEY, JSON.stringify(value)); } catch { /* see prefs */ }
   },
 };
+if (persist.pendingJump === undefined) persist.pendingJump = prefs.read().pendingJump || null;
 if (!persist.checkouts && !persist.spreads) {
   const saved = heldDisk.read();
   const restored = (records) => Object.fromEntries(Object.entries(records || {}).map(([k, v]) => [k, { ...v, restored: true }]));
@@ -192,7 +195,9 @@ const store = createStore({
 
   budget: null,
   storyId: null,
+  moveTo: null,          // the page picked in a story's Page section
   blockId: persist.blockId || '4col_story_1photo_1mug',
+  toning: null,          // the Tone Photos screen: { photos, picked, mode, folder }
   jumpSlug: '',
   pendingJump: persist.pendingJump || null,
   placement: null,
@@ -220,6 +225,7 @@ ctx.session = createSession(ctx);
 ctx.editions = createEditions(ctx);
 ctx.pages = createPages(ctx);
 ctx.budget = createBudget(ctx);
+ctx.toning = createToning(ctx);
 ctx.marketplace = createMarketplace(ctx);
 ctx.nav = createNavigation(ctx);
 
@@ -228,7 +234,7 @@ const ui = createCommon(h);
 const viewDeps = { ...h, fmt, ui, foliosOf, previewEditionId, adPiece };
 const views = {
   pages: createPagesView(viewDeps),
-  budget: createBudgetView(viewDeps),
+  budget: createBudgetView({ ...viewDeps, toning: createToningView(viewDeps) }),
   marketplace: createMarketplaceView(viewDeps),
   setup: createSetupView(viewDeps),
   overlays: createOverlays(viewDeps),
@@ -255,6 +261,9 @@ function derived(s) {
     oneDocument: spreadPairs.madeAsOneDocument(s.edition),
     pagesWithStories: ctx.budget.pagesWithStories,
     isPlaced: ctx.budget.isPlaced,
+    canMove: ctx.budget.isStory,
+    photoColor: ctx.toning.colorOf,
+    photoTitle: ctx.toning.titleOf,
     profile: s.edition ? SITE_TO_PUB_PROFILE[s.edition.siteId] || null : null,
     blockIds: id.STORY_BLOCK_IDS || [],
   };
@@ -272,7 +281,7 @@ store.subscribe(() => renderer.schedule());
 // ── Events ────────────────────────────────────────────────────────────
 // Every action the markup can name. A name missing here logs a warning
 // instead of throwing, and an element not on screen cannot send one.
-const P = ctx.pages, B = ctx.budget, M = ctx.marketplace, E = ctx.editions, N = ctx.nav, S = ctx.session;
+const P = ctx.pages, B = ctx.budget, T = ctx.toning, M = ctx.marketplace, E = ctx.editions, N = ctx.nav, S = ctx.session;
 createEvents({
   root,
   handlers: {
@@ -328,6 +337,7 @@ createEvents({
       paginate: (folio) => B.paginate(folio),
       openStory: (storyId) => B.selectStory(storyId),
       closeStory: () => B.back(),
+      moveStory: () => B.move(),
       placeTemplate: (templateId) => B.placeTemplate(templateId),
       placePackage: () => B.placePackage(),
       placeBlock: () => B.placeBlock(),
@@ -337,6 +347,16 @@ createEvents({
       captureJump: () => B.captureJump(),
       completeJump: () => B.completeJump(),
       cancelJump: () => B.cancelJump(),
+      undoJump: () => B.undoJump(),
+      // toning
+      openToning: () => T.open(),
+      closeToning: () => T.close(),
+      refreshToning: () => T.refresh(),
+      pickAllPhotos: () => T.pickAll(),
+      chooseToningFolder: () => T.chooseFolder(),
+      exportPhotos: () => T.exportPicked(),
+      importPhotos: () => T.importFinished(),
+      autoTone: () => T.autoTone(),
       // marketplace
       loadMarket: () => M.load(),
       placeLiners: (kind) => M.placeLiners(kind),
@@ -350,6 +370,9 @@ createEvents({
       assignSnippet: (value, folio) => E.assignSnippet(value, folio),
       commitSections: () => E.commitSections(),
       setBlock: (value) => B.setBlock(value),
+      setMoveTo: (value) => B.setMoveTo(value),
+      pickPhoto: (on, photoId) => T.pick(on, photoId),
+      setToneMode: (value) => T.setMode(value),
       setAutoCheckin: (value) => P.setAutoCheckin(value),
       setSpreadsBeta: (value) => P.setSpreadsBeta(value),
       pickSnippet: (value, folio) => P.pickSnippet(value, folio),

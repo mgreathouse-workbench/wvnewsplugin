@@ -28,7 +28,7 @@ Module._load = function load(request, parent, ...rest) {
   return realLoad.call(this, request, parent, ...rest);
 };
 const id = require('../plugin/wvnews-print/indesign.js');
-const { largestOpenBox, pageColumns, photoHeight, STORY_WRAP } = require('../plugin/wvnews-print/story-boxes.js');
+const { largestOpenBox, pageColumns, photoHeight, STORY_WRAP, halfWidthPhoto } = require('../plugin/wvnews-print/story-boxes.js');
 
 // ── A page that draws frames ──────────────────────────────────────────
 
@@ -38,6 +38,7 @@ function makeFrame(kind, { geometricBounds, label }, page) {
   const f = {
     label, geometricBounds, labels: {}, textWrapPreferences: {}, removed: false,
     insertLabel(k, v) { f.labels[k] = v; }, extractLabel: (k) => f.labels[k] || '',
+    bringToFront() { page.items.splice(page.items.indexOf(f), 1); page.items.push(f); },
     remove() { f.removed = true; page.items.splice(page.items.indexOf(f), 1); },
     toString: () => `[object ${kind}]`,
   };
@@ -260,4 +261,50 @@ test('the largest open space is whole columns wide and clear of everything', () 
   assert.deepEqual(largestOpenBox({ ...area, obstacles: [[0, 0, 1000, 246]] }), [0, 255, 1000, 756]);
   assert.deepEqual(largestOpenBox({ ...area, obstacles: [[0, 0, 500, 756], [900, 0, 1000, 756]] }), [512, 0, 888, 756]);
   assert.equal(largestOpenBox({ ...area, obstacles: [[0, 0, 950, 756]] }), null, 'a sliver is not worth a jump');
+});
+
+// ── Photos in front, half as wide, and mugs (Sarah Gaynor, 2026-12-30) ──
+
+test('everything a story brings is in front of its text', () => {
+  const { page, doc } = setUp();
+  const { created } = id.layoutStoryBoxes(doc, page, [100, 0, 900, 501], { ...STORY, photo: PHOTO }, null);
+  assert.equal(page.items[0], created.body);
+  assert.equal(page.items.length, Object.values(created).length);
+});
+
+test('a photo beside the text takes half the columns', () => {
+  assert.deepEqual(halfWidthPhoto(6), { columns: 3, of: 6 });
+  assert.equal(halfWidthPhoto(1), null);
+  const { page, doc } = setUp();
+  const { created } = id.layoutStoryBoxes(doc, page, [100, 0, 1000, 756], { ...STORY, photo: PHOTO }, null, { sidePhoto: halfWidthPhoto(6) });
+  const [top, left, , right] = created.photo.geometricBounds;
+  assert.deepEqual([left, right], [382.5, 756]);
+  assert.ok(top >= created.headline.geometricBounds[2], 'under the headline');
+});
+
+test('a mugshot goes in at mug size, with its name and the wraps asked for', () => {
+  const { page, doc } = setUp();
+  const mug = { url: 'https://x.test/m.jpg', presentation: 'mugshot', caption: 'Reed' };
+  const { created } = id.layoutStoryBoxes(doc, page, [100, 0, 900, 501], { ...STORY, photo: PHOTO, mugs: [mug] }, null, { sidePhoto: halfWidthPhoto(4) });
+  const [t, l, b, r] = created.mug1.geometricBounds;
+  assert.deepEqual([r - l, b - t], [65.5, 87.5]);
+  assert.deepEqual(wrap(created.mug1), [3, 9, 2, 9]);
+  assert.deepEqual(wrap(created.mugName1), [0, 9, 9, 9]);
+  assert.deepEqual(styles(created.mugName1), ['IMN Image Mugshot Name']);
+  assert.ok(r <= created.photo.geometricBounds[1], 'clear of the large photo');
+});
+
+test('a lead photo marked as a mugshot does not run large', () => {
+  const { page, doc } = setUp();
+  const { created } = id.layoutStoryBoxes(doc, page, [100, 0, 900, 501], { ...STORY, photo: { ...PHOTO, presentation: 'mugshot' } }, null);
+  assert.equal(created.photo, undefined);
+  assert.ok(created.mug1);
+});
+
+test('mugs that do not fit are left off, and said so', () => {
+  const { page, doc } = setUp();
+  const mugs = Array.from({ length: 9 }, (_, i) => ({ url: `https://x.test/${i}.jpg`, caption: 'Reed' }));
+  const { created, warnings } = id.layoutStoryBoxes(doc, page, [100, 0, 400, 246], { ...STORY, mugs }, null);
+  const drawn = Object.keys(created).filter((k) => /^mug\d/.test(k)).length;
+  assert.equal(drawn + warnings.filter((w) => /^MUGSHOT LEFT OFF/.test(w)).length, 9);
 });

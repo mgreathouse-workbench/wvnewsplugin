@@ -2,7 +2,7 @@
 // for, with Paginate on each page. A story opens into its own screen with the
 // placement tools, rather than appending them under a 50-story list.
 
-function createBudgetView({ html, cx, fmt, ui }) {
+function createBudgetView({ html, cx, fmt, ui, toning }) {
   function render(s, d) {
     const busy = !!s.activity;
     if (!s.edition) {
@@ -21,6 +21,7 @@ function createBudgetView({ html, cx, fmt, ui }) {
         actions: loading ? null : ui.button({ label: 'Load Budget', action: 'loadBudget', variant: 'primary', disabled: busy }),
       });
     }
+    if (s.toning) return toning.render(s, d);
     const story = s.storyId && s.budget.assets.find((a) => a.id === s.storyId);
     return story ? detail(s, d, story, busy) : list(s, d, busy);
   }
@@ -42,6 +43,7 @@ function createBudgetView({ html, cx, fmt, ui }) {
     return html`
       <div class="toolbar">
         <span class="toolbar-text">${fmt.plural(assets.length, 'story', 'stories')} on ${fmt.plural(folios.length, 'page')}</span>
+        ${ui.action({ label: 'Tone Photos', action: 'openToning', disabled: busy, title: 'Send photos out for toning and bring them back' })}
         ${ui.action({ label: 'Refresh', action: 'loadBudget', disabled: busy })}
       </div>
       ${!canPaginate ? html`<div class="callout callout--notice"><div class="callout-text">${s.edition.siteId} has no layout profile yet, so its pages cannot be auto-paginated.</div></div>` : ''}
@@ -60,13 +62,19 @@ function createBudgetView({ html, cx, fmt, ui }) {
       }) : ''}`;
   }
 
+  // The edition's pages, and the story's own if the edition lacks it.
+  function movePages(s, folio) {
+    const all = (s.edition.pages || []).map((p) => fmt.normalizeFolio(p.folio)).filter(Boolean);
+    return [...new Set([...all, ...(folio ? [folio] : [])])].sort(fmt.compareFolio);
+  }
+
   function storyRow(a, d) {
     const placed = d.isPlaced(a);
     const removed = a.placement && !placed;
     return html`<div class="${cx('row', 'row--clickable', 'row--story', placed && 'is-done')}" data-action="openStory" data-arg="${a.id}">
       <span class="cell-main">
         <span class="row-title">${a.headline || 'Untitled'}</span>
-        <span class="row-meta">${[a.byline, a.printOnly ? 'Print only' : ''].filter(Boolean).join(' · ') || ' '}</span>
+        <span class="row-meta">${[a.byline, a.printOnly ? 'Print only' : '', a.pageMove ? `Moved${a.pageMove.from ? ` from ${a.pageMove.from}` : ''} by ${a.pageMove.by || 'someone'}` : ''].filter(Boolean).join(' · ') || ' '}</span>
       </span>
       <span class="cell-state">
         ${placed ? ui.light('Placed', 'positive') : ''}
@@ -94,6 +102,19 @@ function createBudgetView({ html, cx, fmt, ui }) {
         badges: html`${folio ? ui.badge(folio) : ui.badge('No page')}${a.printOnly ? ui.badge('Print only') : ''}${d.isPlaced(a) ? ui.light('Placed', 'positive') : ''}`,
       })}
       ${a.photo && a.photo.url ? html`<div class="pad"><img class="story-photo" src="${a.photo.url}" alt="${a.photo.alt || ''}" /></div>` : ''}
+
+      ${d.canMove(a) ? ui.section({
+        title: 'Page',
+        body: html`<div class="stack">
+          ${a.pageMove ? ui.hint(`${a.pageMove.from ? `Moved from ${a.pageMove.from} to` : 'Put on'} ${folio} by ${a.pageMove.by || 'someone'}, ${fmt.shortWhen(a.pageMove.at)}.`) : ''}
+          <div class="inline">
+            ${ui.picker({ id: 'move-picker', change: 'setMoveTo', value: s.moveTo || folio || '',
+              options: [...(folio ? [] : [{ value: '', label: 'No page' }]), ...movePages(s, folio).map((f) => ({ value: f, label: f }))] })}
+            ${ui.button({ label: 'Move', action: 'moveStory', variant: 'secondary', disabled: busy || !s.moveTo || s.moveTo === folio,
+              title: 'Changes its page on the print budget, with your name' })}
+          </div>
+        </div>`,
+      }) : ''}
 
       ${folio && d.profile ? ui.section({
         title: 'Paginate',
@@ -152,13 +173,19 @@ function createBudgetView({ html, cx, fmt, ui }) {
             </div></div>
             <div class="button-row">
               ${ui.button({ label: 'Drop Jump', action: 'completeJump', variant: 'primary', disabled: busy })}
-              ${ui.button({ label: 'Cancel', action: 'cancelJump', variant: 'secondary', quiet: true, disabled: busy })}
+              ${ui.button({ label: 'Cancel', action: 'cancelJump', variant: 'secondary', quiet: true, disabled: busy,
+                title: 'Puts the text back at the end of the story' })}
             </div>
           </div>` : html`<div class="stack">
             ${ui.hint('Select the overflowing body frame, type the jump word, then capture.')}
             <div class="inline">
               ${ui.textfield({ id: 'jump-slug', input: 'setJumpSlug', value: s.jumpSlug || '', placeholder: 'COUNCIL', enter: 'captureJump', className: 'grow mono' })}
               ${ui.button({ label: 'Capture', action: 'captureJump', variant: 'secondary', disabled: busy })}
+            </div>
+            ${ui.hint('To change where a story breaks, open both pages, select either part and put the jump back. Then capture it again.')}
+            <div class="button-row">
+              ${ui.button({ label: 'Put Jump Back', action: 'undoJump', variant: 'secondary', disabled: busy,
+                title: 'Moves the text from the jump page back to the end of the story' })}
             </div>
           </div>`,
       })}`;

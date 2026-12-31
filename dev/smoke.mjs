@@ -304,6 +304,47 @@ await scenario('a story opens into its own screen and back', async () => {
   return c;
 });
 
+await scenario('a story moves to another page, with who moved it', async () => {
+  const c = await open({ persist: EDITION });
+  await click(c.page, 'setView', 'budget');
+  await click(c.page, 'openStory', 'TESTED-story-05');
+  await change(c.page, 'setMoveTo', 'A2');
+  await shot(c.page, 'budget-story-move');
+  await click(c.page, 'moveStory');
+  const sent = (await calls(c.page, 'moveStory')).map((x) => x.args);
+  expect(sent.length === 1 && sent[0][1] === 'A2', `sent ${JSON.stringify(sent)}`);
+  expect(/Moved to A2/.test(await statusText(c.page)), `move: ${await statusText(c.page)}`);
+  expect(/by Sam Ortiz/.test(await text(c.page)), 'the story does not say who moved it');
+  await change(c.page, 'setMoveTo', 'A9');
+  await click(c.page, 'moveStory');
+  expect(/already moved/.test(await statusText(c.page)), `clash: ${await statusText(c.page)}`);
+  c.errors.length = 0;   // the refusal is logged
+  return c;
+});
+
+await scenario('photos go out for toning and come back', async () => {
+  const c = await open({ persist: EDITION });
+  await click(c.page, 'setView', 'budget');
+  await click(c.page, 'openToning');
+  expect(/2 of 3/.test(await text(c.page)), 'the stories\u2019 photos are not ticked, or the logo is');
+  await shot(c.page, 'toning');
+  await change(c.page, 'pickPhoto', false, 'A1#12');
+  await click(c.page, 'exportPhotos');
+  const out = (await calls(c.page, 'exportForToning'))[0].args;
+  expect(out[0].length === 1 && out[0][0][0] === 'A1#11' && out[1] === 'tok', `exported ${JSON.stringify(out)}`);
+  expect(/Exported 1 photo/.test(await statusText(c.page)), await statusText(c.page));
+  await click(c.page, 'importPhotos');
+  expect(/Imported 1 toned photo/.test(await statusText(c.page)), await statusText(c.page));
+  expect((await calls(c.page, 'chooseToningFolder')).length === 1, 'asked for the folder twice');
+  await change(c.page, 'setToneMode', 'gray');
+  await click(c.page, 'autoTone');
+  expect((await calls(c.page, 'placeTonedFrom'))[0].args[1] === 'gray', 'not toned for black and white');
+  await shot(c.page, 'toning-done');
+  await click(c.page, 'closeToning');
+  expect(/52 stories/.test(await text(c.page)), 'back did not return to the list');
+  return c;
+});
+
 await scenario('marketplace loads on first visit and places', async () => {
   const c = await open({ persist: EDITION });
   await click(c.page, 'setView', 'marketplace');

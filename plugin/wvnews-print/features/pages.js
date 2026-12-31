@@ -215,11 +215,131 @@ function createPages(ctx) {
     if (!same || front !== (store.state.frontFolio || '')) store.set({ openDocs: names, frontFolio: front });
   }
 
+  // ── The latest artwork, when a page opens ─────────────────────────
+  //
+  // Michael, 2026-12-31: opening a page from the panel brings in the ads and
+  // photos that changed since (page-art.js has the rules). It never stops a
+  // page from opening: what goes wrong is said, and the page is as it was.
+
+  // A page someone signed off on in PageHound is not changed. An approval is
+  // of the version that was looked at; what went to press has gone.
+  function signedOff(page) {
+    const s = page && page.signoff;
+    if (!s) return false;
+    return s.status === 'press' || (s.status === 'approved' && s.version === page.currentVersion);
+  }
+
+  const artSources = (ed) => ({
+    stories: async () => {
+      const budget = await api.fetchBudget(ed.siteId, ed.editionDate);
+      return Object.fromEntries(((budget && budget.assets) || []).map((a) => [a.id, a]));
+    },
+    headers: async () => {
+      const sh = await api.fetchSectionHeaders();
+      return Object.fromEntries(((sh && sh.headers) || []).map((h) => [h.slug, h.url]));
+    },
+  });
+
+  // `rec`: the check-out or spread record of a document just opened.
+  // `pageOf`: { [folio]: the website's record of the page }.
+  // → null, or { kind, text, details }
+  async function freshen(ed, rec, folios, pageOf, progress = () => {}) {
+    const name = folios.length > 1 ? 'these pages' : folios[0];
+    try {
+      const doc = id.findOpenDocByTempPath(rec.tempPath);
+      if (!doc) return null;
+      progress('checking for newer ads and photos');
+      const holds = folios.filter((f) => signedOff(pageOf[f]));
+      const r = await id.refreshOpenedDoc(doc, { editionId: ed.id, holds, ...artSources(ed) });
+      // The System is told what is on the page once it is checked in: until
+      // then the change is only in this window, and may be closed unsaved.
+      // artBytes: the file's size before that, so a file later sent from disk
+      // shows whether it was ever saved with the change in it.
+      const artBytes = r.swapped.length ? await sizeOnDisk(rec.fileName) : null;
+      for (const f of folios) {
+        const co = recordFor(ed.id, f);
+        const mine = r.swapped.filter((s) => folios.length < 2 || s.folio === f);
+        if (co && mine.length) {
+          keep({ ...co, artBytes, art: [...(co.art || []), ...mine.map((s) => ({
+            assetId: s.assetId, pieceKey: s.pieceKey, frameLabel: s.frameLabel, siteId: ed.siteId, editionDate: ed.editionDate,
+          }))] });
+        }
+      }
+      const did = artDone(r);
+      const text = [];
+      if (did) text.push(`Brought in ${did}. Check in to save ${folios.length > 1 ? 'them' : 'it'}.`);
+      if (r.waiting.length) {
+        text.push(holds.length
+          ? `${listOf(holds)} ${holds.length > 1 ? 'are' : 'is'} signed off, so newer artwork was left out: see Details. Refresh Artwork brings it in.`
+          : `${fmt.plural(r.waiting.length, 'thing')} to check: see Details.`);
+      }
+      if (r.failed) text.push(`${fmt.plural(r.failed, 'picture')} could not be updated: see Details.`);
+      if (!text.length) return null;
+      const shown = r.details.filter((d) => !/: (still no approved artwork|artwork already placed)/.test(d));
+      return {
+        kind: r.waiting.length || r.failed ? 'warning' : 'success',
+        text: text.join(' '),
+        details: [...r.waiting.map((w) => `! ${w}`), ...shown].join('\n'),
+      };
+    } catch (err) {
+      console.warn('[wvnews-print] artwork check failed:', err.message);
+      return { kind: 'warning', text: `Could not check ${name} for newer ads and photos: ${err.message}`, details: '' };
+    }
+  }
+
+  // "2 ads, 1 photo and 1 banner"; '' for nothing.
+  function artDone(r) {
+    return listOf([[r.replaced, 'ad'], [r.photos, 'photo'], [r.headers, 'banner']]
+      .filter(([n]) => n).map(([n, what]) => fmt.plural(n, what)));
+  }
+
+  // A message with what `arts` have to say added to it.
+  function withArt(result, arts) {
+    const said = (arts || []).filter(Boolean);
+    if (!said.length) return result;
+    const base = typeof result === 'string' ? { kind: 'success', text: result } : result;
+    return {
+      ...base,
+      kind: said.some((a) => a.kind === 'warning') ? 'warning' : base.kind,
+      text: [base.text, ...said.map((a) => a.text)].join(' '),
+      details: [base.details, ...said.map((a) => a.details)].filter(Boolean).join('\n'),
+    };
+  }
+
+  async function sizeOnDisk(fileName) {
+    try { return (await id.readPageBytes(fileName)).byteLength; } catch { return null; }
+  }
+
+  // Tell the System which orders' artwork went in with a page. → how many it
+  // could not be told. `diskBytes`: the size of the file sent, when it was sent
+  // from disk; one never saved since the artwork went in does not have it.
+  async function recordArt(co, diskBytes = null) {
+    if (diskBytes != null && diskBytes === co.artBytes) return 0;
+    const seen = new Set();
+    let untold = 0;
+    for (const a of co.art || []) {
+      if (seen.has(a.assetId)) continue;   // the insertion is the order's, not the piece's
+      seen.add(a.assetId);
+      try {
+        await api.recordPlacement({
+          assetId: a.assetId, siteId: a.siteId, editionDate: a.editionDate,
+          pageAssignment: co.folio, documentName: fmt.pageFileName(co.editionId, co.folio), frameLabel: a.frameLabel, status: 'placed',
+          ...(a.pieceKey ? { pieceKey: a.pieceKey } : {}),
+        });
+      } catch (err) {
+        untold++;
+        console.warn(`[wvnews-print] ${a.frameLabel}: checked in, but the System was not told: ${err.message}`);
+      }
+    }
+    return untold;
+  }
+
   // ── Open (check out) ──────────────────────────────────────────────
 
   const holderOf = (lock) => (lock && (lock.displayName || lock.email)) || 'someone else';
 
   // Lock, download, open. Used by the Open button and by auto-paginate.
+  // → { blank, art }: `art` is freshen's.
   async function openPage(folio, progress = () => {}) {
     const ed = currentEdition();
     // Downloading would write over the file the spread is split from.
@@ -271,7 +391,8 @@ function createPages(ctx) {
     setPageFile(folio, co.page);
     startTimers();
     refreshOpenDocs();
-    return blank;
+    const art = blank ? null : await freshen(ed, recordFor(ed.id, folio), [folio], { [folio]: co.page }, progress);
+    return { blank, art };
   }
 
   // A page of a paper made as one document opens with all the others
@@ -281,10 +402,10 @@ function createPages(ctx) {
     if (ed && spreadOf(recordFor(ed.id, folio))) { show(folio); return undefined; }
     if (spreadPairs.madeAsOneDocument(ed)) return openEdition();
     return run(`Opening ${folio}`, async ({ progress }) => {
-      const blank = await openPage(folio, progress);
+      const { blank, art } = await openPage(folio, progress);
       return blank
         ? `${folio} opened as a blank page — this publication has no template yet, so your first check-in becomes v1.`
-        : `${folio} is open in InDesign.`;
+        : withArt(`${folio} is open in InDesign.`, [art]);
     });
   }
 
@@ -339,8 +460,8 @@ function createPages(ctx) {
         }
         progress('the saved file is gone: downloading the page again');
         const again = await api.checkoutPage({ editionId: ed.id, folio: ref, host: host.hostname() });
-        await openWithCheckout(ed, ref, again, progress);
-        return { kind: 'warning', text: `${ref}'s saved file is gone from this Mac, so v${again.page && again.page.currentVersion} opened from the website.` };
+        const { art } = await openWithCheckout(ed, ref, again, progress);
+        return withArt({ kind: 'warning', text: `${ref}'s saved file is gone from this Mac, so v${again.page && again.page.currentVersion} opened from the website.` }, [art]);
       }
       if (sp) {
         keepSpread({ ...sp, restored: false });
@@ -349,22 +470,24 @@ function createPages(ctx) {
         keep({ ...co, restored: false });
       }
       refreshOpenDocs();
-      return `${sp ? name[0].toUpperCase() + name.slice(1) : ref} is open again, from the file you saved.`;
+      const art = await freshen(ed, rec, sp ? sp.folios : [ref], store.state.pageFiles || {}, progress);
+      return withArt(`${sp ? name[0].toUpperCase() + name.slice(1) : ref} is open again, from the file you saved.`, [art]);
     });
   }
 
   // Make `folio` the front document, opening it if it is not checked out.
   // Auto-paginate places into whatever is in front, so this runs first.
+  // → what opening it changed (freshen), or null
   async function ensureFront(folio, progress = () => {}) {
     const ed = currentEdition();
     // Paginate places at ruler coordinates, which land on the wrong page in a
     // spread (DESIGN-spread-documents.md, decision 10).
     refuseSpreadPages(ed.id, [folio], `paginate ${folio}`, ', and Paginate is not available in a spread yet');
-    if (id.activeDocIsPage(ed.id, folio).ok) return;
+    if (id.activeDocIsPage(ed.id, folio).ok) return null;
     const co = recordFor(ed.id, folio);
     if (co) {
       if (id.findOpenDocByTempPath(co.tempPath)) {
-        if (id.bringPageToFront(ed.id, folio)) return;
+        if (id.bringPageToFront(ed.id, folio)) return null;
         throw fail(`${folio} is open but InDesign would not bring it to the front. Click its window, then try again.`);
       }
       throw fail(`${folio} is checked out but its window is closed. Check it in from the Pages tab, then try again.`);
@@ -373,10 +496,11 @@ function createPages(ctx) {
       throw fail(`${folio} opens only with the rest of the edition, as one document, and Paginate is not available in one yet.`);
     }
     progress(`opening ${folio}`);
-    await openPage(folio, progress);
+    const { art } = await openPage(folio, progress);
     if (!id.activeDocIsPage(ed.id, folio).ok && !id.bringPageToFront(ed.id, folio)) {
       throw fail(`${folio} opened, but it is not the front document. Click its window, then try again.`);
     }
+    return art;
   }
 
   // ── Previews and safety copies ────────────────────────────────────
@@ -474,12 +598,13 @@ function createPages(ctx) {
     }
     setPageFile(co.folio, result.page);
     const version = result.page && result.page.currentVersion;
+    const untold = await recordArt(co, fromDisk ? bytes.byteLength : null);
     const preview = doc ? await id.previewOf(doc) : await id.previewOfBytes(bytes);
     if (doc) await id.closePageDoc(doc);
     forget(co.editionId, co.folio);
     refreshOpenDocs();
     sendPreview(co.editionId, co.folio, version, preview);
-    return { version, fromDisk };
+    return { version, fromDisk, untold };
   }
 
   function checkin(folio) {
@@ -496,7 +621,10 @@ function createPages(ctx) {
     }
     return run(`Checking in ${folio}`, async () => {
       const r = await checkinRecord(co);
-      return `${folio} checked in as v${r.version}${r.fromDisk ? ' from the file you saved' : ''}.`;
+      const text = `${folio} checked in as v${r.version}${r.fromDisk ? ' from the file you saved' : ''}.`;
+      return r.untold
+        ? { kind: 'warning', text: `${text} The System could not be told about ${fmt.plural(r.untold, 'updated ad')}, so Page Grid may still call the artwork old.` }
+        : text;
     });
   }
 
@@ -644,8 +772,8 @@ function createPages(ctx) {
     }
     if (pair && busy.length === 1) {
       const free = folios.find((f) => f !== busy[0]);
-      await openPage(free, progress);
-      return { kind: 'warning', text: `${busy[0]} is open by ${holderOf(byFolio[busy[0]].lock)}, so ${free} opened on its own.` };
+      const { art } = await openPage(free, progress);
+      return withArt({ kind: 'warning', text: `${busy[0]} is open by ${holderOf(byFolio[busy[0]].lock)}, so ${free} opened on its own.` }, [art]);
     }
     if (busy.length) {
       throw fail(`${label} cannot open as one document while anyone else has a page. Nothing was locked.`,
@@ -663,13 +791,14 @@ function createPages(ctx) {
         const why = err.statusCode === 423 ? `was just opened by ${holderOf(err.lock)}` : `could not be locked (${err.message})`;
         if (i === 0 && err.statusCode !== 423) throw err;     // nothing is locked yet
         if (pair && i === 0) {
-          await openPage(folios[1], progress);
-          return { kind: 'warning', text: `${f} ${why}, so ${folios[1]} opened on its own.` };
+          const { art } = await openPage(folios[1], progress);
+          return withArt({ kind: 'warning', text: `${f} ${why}, so ${folios[1]} opened on its own.` }, [art]);
         }
         if (i === 0) throw fail(`${f} ${why}, so ${label} did not open. Nothing was locked.`);
         const got = folios.slice(0, i);
-        for (const g of got) await openWithCheckout(ed, g, cos[g], progress);
-        return { kind: 'warning', text: `${f} ${why}, so ${listOf(got)} opened on ${got.length > 1 ? 'their' : 'its'} own.` };
+        const arts = [];
+        for (const g of got) arts.push((await openWithCheckout(ed, g, cos[g], progress)).art);
+        return withArt({ kind: 'warning', text: `${f} ${why}, so ${listOf(got)} opened on ${got.length > 1 ? 'their' : 'its'} own.` }, arts);
       }
     }
 
@@ -693,8 +822,9 @@ function createPages(ctx) {
     } catch (err) {
       // Every lock is held. Open each page on its own rather than leave them
       // locked with nothing open.
-      for (const f of folios) await openWithCheckout(ed, f, cos[f], progress, bytes[f] || null);
-      return { kind: 'warning', text: `Could not put ${label} together (${err.message}), so ${listOf(folios)} opened on their own.` };
+      const arts = [];
+      for (const f of folios) arts.push((await openWithCheckout(ed, f, cos[f], progress, bytes[f] || null)).art);
+      return withArt({ kind: 'warning', text: `Could not put ${label} together (${err.message}), so ${listOf(folios)} opened on their own.` }, arts);
     }
     for (const f of folios) {
       const file = made.pages[f];
@@ -719,7 +849,8 @@ function createPages(ctx) {
     });
     startTimers();
     refreshOpenDocs();
-    return `${label} is open in InDesign as one ${pair ? 'spread' : 'document'}.`;
+    const art = await freshen(ed, made, folios, Object.fromEntries(folios.map((f) => [f, cos[f].page])), progress);
+    return withArt(`${label} is open in InDesign as one ${pair ? 'spread' : 'document'}.`, [art]);
   }
 
   function checkinSpread(ref) {
@@ -764,6 +895,7 @@ function createPages(ctx) {
     const nothingSent = 'Nothing was uploaded.';
 
     const doc = id.findOpenDocByTempPath(sp.tempPath);
+    const diskBytes = doc ? null : await sizeOnDisk(sp.fileName);
     progress(`saving and splitting the ${noun}`);
     const split = await id.splitSpread({
       editionId: sp.editionId, key: sp.key, fileName: sp.fileName, doc,
@@ -844,6 +976,7 @@ function createPages(ctx) {
       current = { ...current, landed: { ...landed } };
       keepSpread(current);
       if (store.state.edition && store.state.edition.id === sp.editionId) setPageFile(f, result.page);
+      await recordArt(recordFor(sp.editionId, f) || {}, diskBytes);
       forget(sp.editionId, f);
       sendPreview(sp.editionId, f, landed[f], split.previews && split.previews[f]);
     }
@@ -1108,9 +1241,13 @@ function createPages(ctx) {
   function refreshPlacedAds() {
     return run('Refreshing ad artwork', async () => {
       const ed = currentEdition();
-      const r = await id.refreshPlacedAdsOnActivePage(ed.id);
-      if (!r.checked) return { kind: 'info', text: 'The active page has no labelled ad wells.' };
-      const details = [...(r.details || [])];
+      const r = await id.refreshPlacedAdsOnActivePage(ed.id, artSources(ed));
+      const waiting = r.waiting || [];
+      const others = listOf([[r.photos, 'photo'], [r.headers, 'banner']].filter(([n]) => n).map(([n, what]) => fmt.plural(n, what)));
+      if (!r.checked && !others && !waiting.length && !r.failed) {
+        return { kind: 'info', text: 'Nothing on the active page needs new artwork.' };
+      }
+      const details = [...waiting.map((w) => `! ${w}`), ...(r.details || [])];
       // The page's own folio and file: in a spread, not the spread's name,
       // and not every ad on it under one folio (§6.3).
       const folio = r.folio || safeRead(() => (id.activeDocFolio ? id.activeDocFolio() : id.activePageLabel()));
@@ -1132,9 +1269,10 @@ function createPages(ctx) {
         }
       }
       return {
-        kind: (r.failed || unrecorded) ? 'warning' : 'success',
-        text: `${r.replaced} of ${fmt.plural(r.checked, 'ad well')} updated${r.failed ? `, ${r.failed} failed` : ''}.`
-          + (r.replaced ? ' Check the page in to publish the change.' : ''),
+        kind: (r.failed || unrecorded || waiting.length) ? 'warning' : 'success',
+        text: `${r.replaced} of ${fmt.plural(r.checked, 'ad well')} updated${others ? `, and ${others}` : ''}${r.failed ? `, ${r.failed} failed` : ''}.`
+          + (waiting.length ? ` ${fmt.plural(waiting.length, 'thing')} to check: see Details.` : '')
+          + (r.replaced || others ? ' Check the page in to publish the change.' : ''),
         details: details.join('\n'),
       };
     });
@@ -1216,7 +1354,7 @@ function createPages(ctx) {
       try {
         const r = await api.heartbeatPage({ editionId: co.editionId, folio: co.folio });
         if (r && r.page && r.page.lock) {
-          keep({ ...co, lock: r.page.lock });
+          keep({ ...(recordFor(co.editionId, co.folio) || co), lock: r.page.lock });
           if (store.state.edition && store.state.edition.id === co.editionId) setPageFile(co.folio, r.page);
         }
       } catch (err) {
@@ -1283,6 +1421,7 @@ function createPages(ctx) {
           note: 'Checked in automatically when the page was closed',
         });
         if (store.state.edition && store.state.edition.id === co.editionId) setPageFile(co.folio, r.page);
+        await recordArt(co, bytes.byteLength);
         forget(co.editionId, co.folio);
         store.set({ message: { kind: 'success', text: `${co.folio} checked in as v${r.page && r.page.currentVersion} when you closed it.` } });
         sendPreview(co.editionId, co.folio, r.page && r.page.currentVersion, await id.previewOfBytes(bytes));

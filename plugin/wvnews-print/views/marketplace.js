@@ -51,7 +51,7 @@ function createMarketplaceView({ html, ui, adPiece }) {
           <div class="row-tools row-tools--top">
             <span class="muted">Active page</span>
             ${ui.action({ label: 'Refresh Artwork', action: 'refreshPlacedAds', disabled: busy,
-              title: 'Swap in ad artwork approved since the active page was built. Check the page in to publish the change.' })}
+              title: 'Bring in ad artwork approved, and story photos changed, since the active page was opened. Check the page in to publish the change.' })}
             ${ui.action({ label: 'Publish Ads', action: 'publishPage', disabled: busy,
               title: 'Mark every ad placed on the active page as published' })}
           </div>
