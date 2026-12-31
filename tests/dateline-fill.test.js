@@ -215,3 +215,46 @@ test('two dates that are not neighboring days are still filled as one', () => {
     assert.deepEqual(dateFill({ text: '\u0018 - \u0018', variables: [{ at: 0, shows: SAT }, { at: 4, shows: second }] }), { how: 'whole' });
   }
 });
+
+test('State Journal: the week is filled in, and the rest of the header stays', () => {
+  const front = header(['Month ##-##, 2025'], 'FOLIO');
+  const inside = header(['www.statejournal.com\nMonth ##-##, 2026 • Page\u2008', { pageNumber: true }], 'THEME PAGE FOLIO');
+  const others = ['Online', 'PRICE: $4.99', 'Page #'].map((t) => header([t], 'FOLIO'));
+  assert.deepEqual(stamp([front, inside, ...others], '2026-12-21'), []);
+  assert.equal(front.reads(), 'December 21-27, 2026');
+  assert.equal(inside.reads(), 'www.statejournal.com\nDecember 21-27, 2026 • Page\u2008<n>');
+  assert.deepEqual(others.map((f) => f.reads()), ['Online', 'PRICE: $4.99', 'Page #']);
+  stamp([front, inside], '2027-01-11'); // a second build finds last issue's week
+  assert.equal(front.reads(), 'January 11-17, 2027');
+  assert.equal(inside.reads(), 'www.statejournal.com\nJanuary 11-17, 2027 • Page\u2008<n>');
+});
+
+test('State Journal: a week over the end of a month or a year, there and back', () => {
+  const frame = header(['Month ##-##, 2025'], 'FOLIO');
+  for (const [day, reads] of [
+    ['2026-08-31', 'August 31-September 6, 2026'],
+    ['2026-12-28', 'December 28, 2026-January 3, 2027'],
+    ['2027-02-22', 'February 22-28, 2027'],
+  ]) {
+    stamp([frame], day);
+    assert.equal(frame.reads(), reads);
+  }
+});
+
+test('a week in a date style stays a week; other ranges are not one', () => {
+  const frame = header(['DECEMBER 7-13, 2026']);
+  stamp([frame], '2026-12-21');
+  assert.equal(frame.reads(), 'December 21-27, 2026');
+  for (const text of ['December 7-9, 2026', 'Pages 7-13, 2026', OLD]) {
+    const folio = header([text], 'FOLIO');
+    assert.deepEqual(stamp([folio]), []);
+    assert.equal(folio.reads(), text);
+  }
+});
+
+test('a week too long for its box is filled in, and the report says so', () => {
+  const frame = header(['Month ##-##, 2025'], 'FOLIO');
+  frame.parentStory.overflows = true;
+  assert.deepEqual(stamp([frame], '2026-12-28'), ['DATE DOES NOT FIT — "December 28, 2026-January 3, 2027" on A3 is too long for its box. Make the box wider or shorten the date.']);
+  assert.equal(frame.reads(), 'December 28, 2026-January 3, 2027');
+});

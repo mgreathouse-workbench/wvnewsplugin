@@ -22,6 +22,11 @@
 // 2026-12-24). A frame showing two full dates, one the day after the other,
 // has each filled on its own.
 //
+// The State Journal prints the week it covers, "December 21-27, 2026", and its
+// snippets hold "Month ##-##, 2025" for it. Seven days, first through last, or
+// that placeholder, is filled as a week starting on the edition date (added
+// 2026-12-31).
+//
 // ZERO REQUIRES, so the tests read it without InDesign.
 
 const WEEKDAY = '(?:Sun|Mon|Tues|Wednes|Thurs|Fri|Satur)day';
@@ -58,15 +63,45 @@ function twoDays(text, variables) {
   return dates.map(({ from, to }) => ({ from, to }));
 }
 
+// A week as printed: "December 21-27, 2026", "August 31-September 6, 2026",
+// "December 28, 2026-January 3, 2027", or the placeholder "Month ##-##, 2025".
+const WEEK_RANGE = new RegExp(`\\b(${MONTH}|Month)\\s+(\\d{1,2}|##)(?:,?\\s+(\\d{4}))?\\s*[-\u2013\u2014]\\s*(?:(${MONTH}|Month)\\s+)?(\\d{1,2}|##),?\\s+(\\d{4}|####)(?!\\d)`, 'i');
+
+// Where the week is in a frame's text, both ends included, or null. Dates that
+// are not seven days are some other range, and are not a week.
+function weekRange(text) {
+  const m = String(text).match(WEEK_RANGE);
+  if (!m) return null;
+  const [all, month, first, firstYear, lastMonth, last, year] = m;
+  const at = { from: m.index, to: m.index + all.length - 1 };
+  if (first === '##' && last === '##') return at;
+  const end = Date.parse(`${lastMonth || month} ${last}, ${year} UTC`);
+  const start = Date.parse(`${month} ${first}, ${firstYear || year} UTC`);
+  return end - start === 6 * DAY_MS ? at : null;
+}
+
+// The week starting on a day (a Date at midnight UTC), as the paper prints it.
+function weekText(start) {
+  const end = new Date(start.getTime() + 6 * DAY_MS);
+  const month = (d) => d.toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' });
+  const [y1, y2] = [start.getUTCFullYear(), end.getUTCFullYear()];
+  const from = `${month(start)} ${start.getUTCDate()}${y1 === y2 ? '' : `, ${y1}`}`;
+  const to = `${month(start) === month(end) ? '' : `${month(end)} `}${end.getUTCDate()}`;
+  return `${from}-${to}, ${y2}`;
+}
+
 // text:        the frame's text, one character per InDesign character
 // pageNumbers: positions of the page-number markers in it
 // variables:   [{ at, shows }], the text variables in it
-// → { how: 'dates', first, second }  two days in a row, each { from, to }
+// → { how: 'week', from, to }  a week, both ends included
+//   { how: 'dates', first, second }  two days in a row, each { from, to }
 //   { how: 'whole' }
 //   { how: 'date', from, to }  both ends included
 //   { how: 'leave' }           a list of pages, right as it is
 //   { how: 'keep' }            no date found, to be reported
 function dateFill({ text = '', pageNumbers = [], variables = [] } = {}) {
+  const week = weekRange(text);
+  if (week) return { how: 'week', ...week };
   const pair = twoDays(String(text), variables);
   if (pair) return { how: 'dates', first: pair[0], second: pair[1] };
   if (!pageNumbers.length && onlyDate(String(text))) return { how: 'whole' };
@@ -86,4 +121,4 @@ function dateFill({ text = '', pageNumbers = [], variables = [] } = {}) {
   return { how: PAGE_LIST.test(text) ? 'leave' : 'keep' };
 }
 
-module.exports = { dateFill };
+module.exports = { dateFill, weekRange, weekText };
